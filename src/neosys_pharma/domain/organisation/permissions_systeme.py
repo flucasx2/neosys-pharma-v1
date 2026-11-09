@@ -118,3 +118,12 @@ P5C2_PERMISSIONS = (
  ('tiers_payant.document.regrouper','Regrouper les factures émises et leurs récapitulatifs'),
 )
 PERMISSIONS += P5C2_PERMISSIONS
+P9_PERMISSIONS = (
+    ("promotion.consulter", "Consulter les promotions autorisées"),
+    ("promotion.gerer", "Créer, configurer et prévisualiser les promotions"),
+    ("promotion.importer", "Prévisualiser et importer des promotions depuis un fichier"),
+    ("promotion.plafond.gerer", "Configurer le plafond promotionnel de l’organisation"),
+    ("paquetage.composition.gerer", "Définir et consulter les compositions de paquetages"),
+    ("paquetage.assembler", "Assembler des paquetages dans un emplacement autorisé"),
+)
+PERMISSIONS += P9_PERMISSIONS
