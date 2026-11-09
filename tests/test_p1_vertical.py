@@ -22,6 +22,9 @@ def raw_client(monkeypatch):
     from neosys_pharma.infrastructure.config import get_settings
     get_settings.cache_clear()
     url = os.getenv("TEST_DATABASE_URL", "sqlite+pysqlite://")
+    if "test_p9_" in os.getenv("PYTEST_CURRENT_TEST", "") and not url.startswith("sqlite"):
+        from test_database_fixture import validate_p9_target
+        validate_p9_target(url, os.environ)
     options = {"connect_args": {"check_same_thread": False}, "poolclass": StaticPool} if url.startswith("sqlite") else {}
     engine = create_engine(url, **options)
     if url.startswith("sqlite"):
