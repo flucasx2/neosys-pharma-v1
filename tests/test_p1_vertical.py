@@ -5,7 +5,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy import create_engine, event, inspect, select, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -27,6 +27,11 @@ def raw_client(monkeypatch):
         validate_p9_target(url, os.environ)
     options = {"connect_args": {"check_same_thread": False}, "poolclass": StaticPool} if url.startswith("sqlite") else {}
     engine = create_engine(url, **options)
+    native_engine = None
+    if "test_p9_" in os.getenv("PYTEST_CURRENT_TEST", "") and not url.startswith("sqlite"):
+        # P9 concurrency tests use worker Sessions outside TestClient. Keep a
+        # dedicated PostgreSQL pool so two workers can hold distinct backends.
+        native_engine = create_engine(url, pool_size=4, max_overflow=0, pool_pre_ping=True)
     if url.startswith("sqlite"):
         @event.listens_for(engine, "connect")
         def foreign_keys(connection, _):
@@ -35,16 +40,38 @@ def raw_client(monkeypatch):
     Base.metadata.create_all(engine)
     factory = sessionmaker(engine)
     from neosys_pharma.infrastructure.securite_repository import installer_catalogue_systeme
+    from neosys_pharma.infrastructure.securite_models import PermissionModel
     with factory() as session:
-        installer_catalogue_systeme(session)
+        # A migrated database owns its permission catalogue. Reuse those rows
+        # unchanged instead of inserting the test seed a second time.
+        permission_existante = session.scalar(
+            select(PermissionModel.id_permission).limit(1)
+        )
+        if permission_existante is None:
+            installer_catalogue_systeme(session)
     app = create_app()
     def sessions():
         with factory() as session:
             yield session
     app.dependency_overrides[get_db_session] = sessions
     with TestClient(app) as test_client:
+        if native_engine is not None:
+            test_client._p4p5_native_engine = native_engine
+
+            def commit_fixture_state():
+                # raw_client has no outer transaction: its seed helper and the
+                # application services commit their writes before returning.
+                # This checkpoint forces a fresh native PostgreSQL connection
+                # before independent workers read that committed fixture state.
+                with native_engine.connect() as connection:
+                    connection.execute(text("SELECT 1")).scalar_one()
+                    connection.commit()
+
+            test_client._p4p5_commit_fixture_state = commit_fixture_state
         yield test_client
     Base.metadata.drop_all(engine)
+    if native_engine is not None:
+        native_engine.dispose()
     engine.dispose()
     get_settings.cache_clear()
 
