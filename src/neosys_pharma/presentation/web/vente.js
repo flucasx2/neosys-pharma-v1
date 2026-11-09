@@ -29,35 +29,117 @@ async function venteOpen(id,focus=true){const key=venteState.key,version=venteSt
 function venteRender(v){venteState.current=v;$("p4-current").hidden=false;venteState.clientChoice=v.client||null;$("p4-title").textContent=v.etat+" · "+v.id.slice(0,8);const location=venteState.context.emplacements.find(l=>l.id===v.emplacement_id);$("p4-context").textContent=v.mode+" · "+(location?.nom||"Emplacement")+" · Révision "+v.revision+(v.mode!=="SANS_TIERS"?" · Prise en charge à confirmer séparément; encaissement organisme contrôlé":"");
  const active=v.etat==="PREPARATION",tools=$("p4-tools");tools.replaceChildren();venteAppelAction(tools,v);venteClientPicker(v,active);if(active){venteButton(tools,"F3 · Ajouter",()=>venteLine(),"vente.preparer");venteButton(tools,"F4 · Modifier",()=>venteLine(venteSelected()),"vente.preparer");venteButton(tools,"Suppr · Retirer",venteRemove,"vente.preparer");venteButton(tools,"F6 · Remise ligne",()=>venteDiscount(true),"vente.remise.demander");venteButton(tools,"F7 · Remise globale",()=>venteDiscount(false),"vente.remise.demander");venteButton(tools,"F8 · Attente",()=>venteAction("attendre"),"vente.preparer");venteButton(tools,"F10 · Valider",()=>venteAction("valider"),"vente.valider");}
  if(["EN_ATTENTE","VALIDEE_PREPARATION"].includes(v.etat))venteButton(tools,"F9 · Reprendre",()=>venteAction("reprendre"),"vente.preparer");if(v.etat==="VALIDEE_PREPARATION")venteButton(tools,"F11 · Transmettre",venteTransmit,"vente.transmettre");if(!["ANNULEE","ENCAISSEE"].includes(v.etat))venteButton(tools,"Annuler la préparation",venteCancel,"vente.annuler");venteButton(tools,"F5 · Stocks de la ligne",venteStocks,"stock.consulter");venteButton(tools,"Créer une proforma",()=>proformaFromSale(v),"proforma.gerer");
- if(!v.lignes.some(l=>l.id===venteState.selected))venteState.selected=v.lignes[0]?.id||"";const tbody=$("p4-lines");tbody.replaceChildren();for(const l of v.lignes){const tr=document.createElement("tr");tr.tabIndex=0;tr.dataset.id=l.id;tr.setAttribute("aria-selected",String(l.id===venteState.selected));const m=l.montants_appliques;for(const value of [l.reference?l.reference+" · "+l.designation:l.designation,l.conditionnement,l.quantite,...["ttc_initial","remise_ligne","remise_globale","ttc"].map(k=>venteMoney(m[k]))])stockText(tr,value,"td");tr.addEventListener("focus",()=>{venteState.selected=l.id;for(const r of tbody.children)r.setAttribute("aria-selected",String(r===tr));});tr.addEventListener("click",()=>tr.focus());tr.addEventListener("keydown",e=>{if(["ArrowDown","ArrowUp"].includes(e.key)){e.preventDefault();(e.key==="ArrowDown"?tr.nextElementSibling:tr.previousElementSibling)?.focus();}if(e.key==="Enter"){e.preventDefault();venteLine(l);}});tbody.append(tr);}
- $("p4-empty").hidden=!!v.lignes.length;$("p4-totals").replaceChildren();for(const [key,label] of [["ht","HT"],["tva","TVA"],["remise_ligne","Remises lignes"],["remise_globale","Remise globale"],["ttc","Total TTC"]])stockText($("p4-totals"),label+" : "+venteMoney(v.totaux[key]),key==="ttc"?"strong":"span");
+ if(!v.lignes.some(l=>l.id===venteState.selected))venteState.selected=v.lignes[0]?.id||"";const tbody=$("p4-lines");tbody.replaceChildren();for(const l of v.lignes){const tr=document.createElement("tr");tr.tabIndex=0;tr.dataset.id=l.id;tr.setAttribute("aria-selected",String(l.id===venteState.selected));const m=l.montants_appliques,p=l.promotion_appliquee,showPromotion=["VALIDEE_PREPARATION","TRANSMISE","ENCAISSEE"].includes(v.etat)&&p;const promotion=showPromotion?`${p.code||p.nom} · ${promotionFormatRate(p.taux)} % · réduction ${venteMoney(p.remise_totale_ht)} HT`:"—";for(const value of [l.reference?l.reference+" · "+l.designation:l.designation,l.conditionnement,l.quantite,promotion,venteMoney(m.ttc_initial),venteMoney(m.remise_ligne),venteMoney(m.remise_globale),venteMoney(m.ttc)])stockText(tr,value,"td");tr.addEventListener("focus",()=>{venteState.selected=l.id;for(const r of tbody.children)r.setAttribute("aria-selected",String(r===tr));});tr.addEventListener("click",()=>tr.focus());tr.addEventListener("keydown",e=>{if(["ArrowDown","ArrowUp"].includes(e.key)){e.preventDefault();(e.key==="ArrowDown"?tr.nextElementSibling:tr.previousElementSibling)?.focus();}if(e.key==="Enter"){e.preventDefault();venteLine(l);}});tbody.append(tr);}
+ $("p4-promotion-note").textContent=v.etat==="PREPARATION"?(v.mode==="SANS_TIERS"?"La promotion applicable sera déterminée à la validation; aucun avantage promotionnel n’est acquis avant cette étape.":"Aucune promotion P9 n’est appliquée aux ventes couvertes dans la politique V1."):v.lignes.some(l=>l.promotion_appliquee)?"Promotion P9 appliquée selon le snapshot serveur. Les remises manuelles P4 restent présentées séparément.":"Aucune promotion P9 n’est incluse dans cette préparation.";$("p4-empty").hidden=!!v.lignes.length;$("p4-totals").replaceChildren();for(const [key,label] of [["ht","HT"],["tva","TVA"],["remise_ligne","Remise manuelle ligne P4"],["remise_globale","Remise manuelle globale P4"],["ttc","Net à payer TTC"]])stockText($("p4-totals"),label+" : "+venteMoney(v.totaux[key]),key==="ttc"?"strong":"span");
  const discounts=$("p4-discounts");discounts.replaceChildren();for(const d of v.remises){const box=document.createElement("section");discounts.append(box);stockText(box,(d.ligne_id?"Ligne":"Globale")+" · "+d.type+" "+d.valeur+" · "+d.statut+" · "+d.justification);if(d.autorisation)stockText(box,"Responsable : "+d.autorisation.approbateur_nom+" · "+stockDate(d.autorisation.date)+" · "+d.autorisation.motif);if(d.statut==="DEMANDEE"&&active){venteButton(box,"Autorisation locale du responsable",()=>venteDecision(v,d,true),"vente.remise.demander");venteButton(box,"Décider dans ma session",()=>venteDecision(v,d,false),"vente.remise.autoriser");}}
  venteCoverageRender(v);
 }
 
-const venteCoverageState={venteId:null,result:null,key:null,keyBody:null};
+const venteCoverageState={venteId:null,baseKey:null,requestId:0,result:null,resultKey:null,key:null,keyBody:null,loading:false,confirming:false,organismesScope:null,organismesById:Object.create(null)};
 const venteCoverageRoot=()=>`/api/tiers-payants/organisations/${authState.me.organisation.id_organisation}/ventes`;
-async function venteCoverageRequest(path,method="GET",body=null){const r=await authFetch(path,{method,body:body?JSON.stringify(body):undefined});const d=await r.json().catch(()=>null);if(!r.ok)throw new Error(typeof d?.detail==="string"?d.detail:"Opération de prise en charge refusée ("+r.status+").");return d;}
+async function venteCoverageRequest(path,method="GET",body=null){const r=await authFetch(path,{method,body:body?JSON.stringify(body):undefined});const d=await r.json().catch(()=>null);if(!r.ok){const error=new Error(typeof d?.detail==="string"?d.detail:"Opération de prise en charge refusée ("+r.status+").");error.status=r.status;throw error;}return d;}
+async function venteCoverageLoadOrganismes(){
+ const organisationId=authState.me?.organisation?.id_organisation;if(!organisationId)return;
+ if(venteCoverageState.organismesScope===organisationId&&Object.keys(venteCoverageState.organismesById).length)return;
+ venteCoverageState.organismesScope=organisationId;venteCoverageState.organismesById=Object.create(null);
+ let page=1,total=1;const organismes=Object.create(null);
+ do{
+  const response=await authFetch(`/api/tiers-payants/organisations/${organisationId}/organismes?page=${page}&page_size=100`);
+  const data=await response.json().catch(()=>null);
+  if(!response.ok)throw new Error("Référentiel des organismes indisponible.");
+  for(const row of data?.items||[])if(typeof row?.id==="string"&&typeof row?.nom==="string"&&row.nom.trim())organismes[row.id]={id:row.id,nom:row.nom.trim()};
+  total=Number.isSafeInteger(data?.total)?data.total:page*100;page++;
+ }while((page-1)*100<total);
+ if(authState.me?.organisation?.id_organisation===organisationId)venteCoverageState.organismesById=organismes;
+}
+function venteCoverageOrganisme(id){return venteCoverageState.organismesScope===authState.me?.organisation?.id_organisation?venteCoverageState.organismesById[id]||null:null;}
+function venteCoverageBase(v){return JSON.stringify({organisation_id:authState.me?.organisation?.id_organisation||null,site_id:authState.site||null,vente_id:v?.id||null,revision:v?.revision??null,emplacement_id:v?.emplacement_id||null,mode:v?.mode||null,lignes:(v?.lignes||[]).map(l=>({id:l.id,revision:l.revision??null,produit_id:l.produit_id,conditionnement_id:l.conditionnement_id,quantite:l.quantite,montants_appliques:l.montants_appliques}))});}
+function venteCoverageKey(v,beneficiaireId){return JSON.stringify({base:venteCoverageBase(v),beneficiaire_id:beneficiaireId||null});}
+function venteCoverageInvalidate(message="Simulation obsolète; relancez le calcul."){
+ venteCoverageState.requestId++;venteCoverageState.result=null;venteCoverageState.resultKey=null;venteCoverageState.key=null;venteCoverageState.keyBody=null;venteCoverageState.loading=false;venteCoverageState.confirming=false;
+ $("p4-coverage-parts").replaceChildren();$("p4-coverage-result").textContent=message;$("p4-coverage-confirm").hidden=true;$("p4-coverage-confirm").disabled=true;
+ $("p4-coverage-simulate").disabled=!(venteState.current?.lignes?.length);
+}
+function venteCoverageCurrent(requestId,baseKey){return requestId===venteCoverageState.requestId&&venteCoverageState.baseKey===baseKey&&venteCoverageBase(venteState.current)===baseKey;}
 function venteCoverageRender(v){
  const box=$("p4-coverage"),allowed=v.mode!=="SANS_TIERS"&&v.mode!=="CREDIT"&&authHas("tiers_payant.consulter")&&authHas("tiers_payant.adhesion.consulter")&&authHas("vente.consulter",v.emplacement_id);
- box.hidden=!allowed;if(!allowed){venteCoverageState.venteId=null;venteCoverageState.result=null;return;}
- if(venteCoverageState.venteId!==v.id){venteCoverageState.venteId=v.id;venteCoverageState.result=null;venteCoverageState.key=null;venteCoverageLoad(v).catch(e=>{$("p4-coverage-result").textContent=e.message;});}
- $("p4-coverage-confirm").hidden=v.etat!=="TRANSMISE"||!venteCoverageState.result||venteCoverageState.result.statut!=="CALCUL_ADMISSIBLE_PROVISOIRE";
- $("p4-coverage-simulate").disabled=!v.lignes.length;
+ box.hidden=!allowed;
+ if(!allowed){venteCoverageState.venteId=null;venteCoverageState.baseKey=null;venteCoverageInvalidate("Prise en charge non accessible avec les permissions courantes.");return;}
+ const baseKey=venteCoverageBase(v);
+ if(venteCoverageState.baseKey!==baseKey){
+  const saleChanged=venteCoverageState.venteId!==v.id;venteCoverageState.venteId=v.id;venteCoverageState.baseKey=baseKey;
+  if(saleChanged){const select=$("p4-coverage-beneficiary");select.value="";select.replaceChildren(new Option("Sélectionner le bénéficiaire",""));}
+  venteCoverageInvalidate("Préparation modifiée; relancez le calcul.");
+  const requestId=venteCoverageState.requestId;venteCoverageState.loading=true;$("p4-coverage-simulate").disabled=true;
+  venteCoverageLoad(v,baseKey,requestId).catch(e=>{if(venteCoverageCurrent(requestId,baseKey)){venteCoverageState.loading=false;$("p4-coverage-parts").replaceChildren();$("p4-coverage-result").textContent=e.message;$("p4-coverage-confirm").hidden=true;$("p4-coverage-confirm").disabled=true;$("p4-coverage-simulate").disabled=!v.lignes.length;}});
+ }
+ const select=$("p4-coverage-beneficiary"),result=venteCoverageState.result;
+ if(result&&venteCoverageState.resultKey!==venteCoverageKey(v,select.value||null))venteCoverageInvalidate("Bénéficiaire ou préparation modifié; relancez le calcul.");
+ const admissible=venteCoverageState.result?.statut==="CALCUL_ADMISSIBLE_PROVISOIRE"&&venteCoverageState.resultKey===venteCoverageKey(v,select.value||null);
+ $("p4-coverage-confirm").hidden=v.etat!=="TRANSMISE"||!admissible;
+ $("p4-coverage-confirm").disabled=!admissible||venteCoverageState.loading||venteCoverageState.confirming;
+ $("p4-coverage-simulate").disabled=!v.lignes.length||venteCoverageState.loading;
 }
-async function venteCoverageLoad(v){
+async function venteCoverageLoad(v,baseKey,requestId){
  const select=$("p4-coverage-beneficiary");select.replaceChildren(new Option("Sélectionner le bénéficiaire",""));
+ try{await venteCoverageLoadOrganismes();}catch{venteCoverageState.organismesById=Object.create(null);venteCoverageState.organismesScope=authState.me?.organisation?.id_organisation||null;}
+ if(!venteCoverageCurrent(requestId,baseKey))return;
  const result=await venteCoverageRequest(`/api/tiers-payants/organisations/${authState.me.organisation.id_organisation}/beneficiaires?page=1&page_size=100`);
- if(venteState.current?.id!==v.id)return;
+ if(!venteCoverageCurrent(requestId,baseKey))return;
  for(const b of result.items||[])select.add(new Option(`${b.nom}${b.reference_externe?" · "+b.reference_externe:""}`,b.id));
  const confirmed=await venteCoverageRequest(venteCoverageRoot()+`/${v.id}/prise-en-charge`);
- if(venteState.current?.id!==v.id)return;
- if(confirmed){select.value=confirmed.beneficiaire_id||"";venteCoverageState.result={statut:"CONFIRME",snapshot:confirmed};$("p4-coverage-result").textContent=`Snapshot confirmé · total ${venteMoney(confirmed.total_xaf)} · organismes ${venteMoney(confirmed.total_organismes_xaf)} · part client ${venteMoney(confirmed.part_client_xaf)} · aucune créance créée.`;$("p4-coverage-confirm").hidden=true;venteCoverageParts(confirmed.snapshot);}
+ if(!venteCoverageCurrent(requestId,baseKey))return;
+ venteCoverageState.loading=false;
+  if(confirmed){select.value=confirmed.beneficiaire_id||"";venteCoverageState.result={statut:"CONFIRME",snapshot:confirmed};venteCoverageState.resultKey=venteCoverageKey(v,select.value);$("p4-coverage-result").textContent=`Snapshot confirmé · total ${venteMoney(confirmed.total_xaf)} · organismes ${venteMoney(confirmed.total_organismes_xaf)} · part client ${venteMoney(confirmed.part_client_xaf)} · aucune créance créée.`;$("p4-coverage-confirm").hidden=true;$("p4-coverage-confirm").disabled=true;venteCoverageParts({...confirmed.snapshot,quotas_individuels:confirmed.quotas_individuels||[]});venteCoverageLoadBalances();}
+ else{$("p4-coverage-result").textContent="Choisissez un bénéficiaire puis lancez une simulation.";$("p4-coverage-parts").replaceChildren();}
+ $("p4-coverage-simulate").disabled=!v.lignes.length;
 }
-function venteCoverageParts(data){const root=$("p4-coverage-parts");root.replaceChildren();for(const line of data.lignes||[]){const title=document.createElement("p");title.textContent=`Ligne ${String(line.ligne_id).slice(0,8)} · net ${venteMoney(line.net_xaf)} · part client ${venteMoney(line.part_client_xaf??0)}`;root.append(title);for(const [id,amount] of line.parts_organismes_xaf||[]){const item=document.createElement("p");item.textContent=`Organisme ${String(id).slice(0,8)} · ${venteMoney(amount)}`;root.append(item);}}}
-$("p4-coverage-simulate").addEventListener("click",async()=>{const v=venteState.current;if(!v)return;try{$("p4-coverage-result").textContent="Calcul en cours…";const beneficiary=$("p4-coverage-beneficiary").value||null;const result=await venteCoverageRequest(venteCoverageRoot()+`/${v.id}/prise-en-charge/simuler`,"POST",{beneficiaire_id:beneficiary});if(venteState.current?.id!==v.id)return;venteCoverageState.result=result;$("p4-coverage-result").textContent=result.statut==="CALCUL_ADMISSIBLE_PROVISOIRE"?`Simulation admissible · total ${venteMoney(result.total_xaf)} · organismes ${venteMoney(result.total_organismes_xaf)} · part client ${venteMoney(result.part_client_xaf)} · aucune créance créée.`:"Calcul bloqué · "+(result.blocages||[]).map(x=>x.code+" : "+x.message).join("; ");venteCoverageParts(result);$("p4-coverage-confirm").hidden=v.etat!=="TRANSMISE"||result.statut!=="CALCUL_ADMISSIBLE_PROVISOIRE";}catch(e){venteCoverageState.result=null;$("p4-coverage-result").textContent=e.message;$("p4-coverage-confirm").hidden=true;}});
-$("p4-coverage-confirm").addEventListener("click",async()=>{const v=venteState.current,result=venteCoverageState.result;if(!v||!result||result.statut!=="CALCUL_ADMISSIBLE_PROVISOIRE")return;if(!window.confirm("Confirmer le snapshot financier de prise en charge de cette vente ? Cette action est immuable et ne crée pas de créance."))return;const beneficiary=$("p4-coverage-beneficiary").value||null;const body={revision:v.revision,beneficiaire_id:beneficiary};const fingerprint=JSON.stringify(body);if(venteCoverageState.keyBody!==fingerprint){venteCoverageState.key=crypto.randomUUID();venteCoverageState.keyBody=fingerprint;}try{if(!beneficiary)throw new Error("Sélectionnez explicitement le bénéficiaire.");$("p4-coverage-confirm").disabled=true;const confirmed=await venteCoverageRequest(venteCoverageRoot()+`/${v.id}/prise-en-charge/confirmer`,"POST",{...body,cle:venteCoverageState.key});venteCoverageState.result={statut:"CONFIRME",snapshot:confirmed};$("p4-coverage-result").textContent=`Snapshot confirmé · total ${venteMoney(confirmed.total_xaf)} · organismes ${venteMoney(confirmed.total_organismes_xaf)} · part client ${venteMoney(confirmed.part_client_xaf)} · aucune créance créée.`;venteCoverageParts(confirmed.snapshot);$("p4-coverage-confirm").hidden=true;}catch(e){$("p4-coverage-result").textContent=e.message;}finally{$("p4-coverage-confirm").disabled=false;}});
-$("p4-coverage-beneficiary").addEventListener("change",()=>{venteCoverageState.result=null;$("p4-coverage-parts").replaceChildren();$("p4-coverage-confirm").hidden=true;$("p4-coverage-result").textContent="Bénéficiaire modifié; relancez le calcul.";});
+function venteCoverageParts(data){const root=$("p4-coverage-parts");root.replaceChildren();for(const quota of data.quotas_individuels||[]){const p=document.createElement("p");p.textContent=`Quota individuel · ${quota.periode_debut} · plafond ${venteMoney(quota.plafond_mensuel_xaf)} · consommé ${venteMoney(quota.consomme_xaf)} · réservé ${venteMoney(quota.reserve_xaf)} · disponible avant simulation ${venteMoney(quota.disponible_xaf)} · pris en charge ${venteMoney(quota.part_organisme_xaf)} · dépassement à la charge du client ${venteMoney(quota.depassement_client_xaf)}`;root.append(p);}for(const line of data.lignes||[]){const title=document.createElement("p");title.textContent=`Ligne ${String(line.ligne_id).slice(0,8)} · net ${venteMoney(line.net_xaf)} · part client ${venteMoney(line.part_client_xaf??0)}`;root.append(title);for(const [id,amount] of line.parts_organismes_xaf||[]){const organisme=venteCoverageOrganisme(id),stage=(line.etapes||[]).find(item=>item.organisme_id===id),role=stage?.role==="PRINCIPAL"?"Principal":stage?.role==="SECONDAIRE"?"Complémentaire":"Rôle indisponible",name=organisme?.nom||"Organisme non répertorié";const item=document.createElement("p");item.textContent=`${role} · ${name} (UUID ${id}) · ${venteMoney(amount)}`;root.append(item);}}}
+async function venteCoverageLoadBalances(){const beneficiary=$("p4-coverage-beneficiary").value,box=$("p4-coverage-balance-result");box.replaceChildren();if(!beneficiary)return;try{const data=await venteCoverageRequest(`/api/tiers-payants/organisations/${authState.me.organisation.id_organisation}/beneficiaires/${encodeURIComponent(beneficiary)}/cartes`);for(const item of data.items||[]){const p=document.createElement("p"),balance=item.periode_courante;p.textContent=`${item.organisme?.nom||"Organisme non répertorié"} · ${balance.debut} · disponible ${balance.disponible_xaf===null?"Illimité":venteMoney(balance.disponible_xaf)} · réservé ${venteMoney(balance.reserve_xaf)} · consommé ${venteMoney(balance.consomme_xaf)}`;box.append(p);}if(!data.items?.length)box.textContent="Aucun droit de carte enregistré pour ce bénéficiaire.";}catch(error){box.textContent=`Solde des cartes indisponible : ${error.message}`;}}
+function venteCoverageBlockerText(blocker){
+ const code=typeof blocker?.code==="string"&&/^[A-Z0-9_]{1,80}$/.test(blocker.code)?blocker.code:"BLOCAGE";
+ const id=typeof blocker?.organisme_id==="string"&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(blocker.organisme_id)?blocker.organisme_id:null;
+ const message=typeof blocker?.message==="string"&&blocker.message.trim()&&blocker.message.trim().length<=500?blocker.message.trim():"Motif détaillé indisponible; vérifiez les droits avant de poursuivre.";
+ const organisme= id?venteCoverageOrganisme(id):null;
+ const organism=id?` · organisme ${organisme?.nom||"non répertorié"} (identifiant ${id})`:" · organisme non identifié dans la réponse";
+ const action=code==="DROITS_NON_VERIFIABLES"?" Vérifiez l’adhésion et les droits auprès de l’organisme; aucune couverture n’est présumée.":"";
+ return `${code}${organism} : ${message}${action}`;
+}
+function venteCoverageBlockerSummary(blockers){const details=Array.isArray(blockers)?blockers.map(venteCoverageBlockerText):[];return `Calcul bloqué · ${details.length?details.join("; "):"détail indisponible; vérifiez les droits avant toute confirmation."}`;}
+$("p4-coverage-simulate").addEventListener("click",async()=>{
+ const v=venteState.current;if(!v||venteCoverageState.loading||venteCoverageState.confirming)return;
+ const beneficiary=$("p4-coverage-beneficiary").value||null,baseKey=venteCoverageBase(v),resultKey=venteCoverageKey(v,beneficiary);
+ if(baseKey!==venteCoverageState.baseKey){venteCoverageRender(v);return;}
+ const requestId=++venteCoverageState.requestId;venteCoverageState.loading=true;venteCoverageState.result=null;venteCoverageState.resultKey=null;venteCoverageState.key=null;venteCoverageState.keyBody=null;
+ $("p4-coverage-parts").replaceChildren();$("p4-coverage-confirm").hidden=true;$("p4-coverage-confirm").disabled=true;$("p4-coverage-simulate").disabled=true;$("p4-coverage-result").textContent="Calcul en cours…";
+ try{
+  const result=await venteCoverageRequest(venteCoverageRoot()+`/${v.id}/prise-en-charge/simuler`,"POST",{beneficiaire_id:beneficiary});
+  if(!venteCoverageCurrent(requestId,baseKey)||resultKey!==venteCoverageKey(venteState.current,$("p4-coverage-beneficiary").value||null))return;
+  venteCoverageState.result=result;venteCoverageState.resultKey=resultKey;
+  const quotaOverflow=(result.quotas_individuels||[]).reduce((sum,item)=>sum+(item.depassement_client_xaf||0),0);
+  $("p4-coverage-result").textContent=result.statut==="CALCUL_ADMISSIBLE_PROVISOIRE"?(quotaOverflow?`Quota disponible ${venteMoney(result.quotas_individuels[0].disponible_xaf)} · ordonnance ${venteMoney(result.total_xaf)} · dépassement imputé au client ${venteMoney(quotaOverflow)}. Simulation admissible; aucune écriture financière.`:`Simulation admissible · total ${venteMoney(result.total_xaf)} · organismes ${venteMoney(result.total_organismes_xaf)} · part client ${venteMoney(result.part_client_xaf)} · aucune créance créée.`):venteCoverageBlockerSummary(result.blocages);
+  venteCoverageParts(result);venteCoverageLoadBalances();
+ }catch(e){if(venteCoverageCurrent(requestId,baseKey)){$("p4-coverage-result").textContent=e.message;venteCoverageState.result=null;venteCoverageState.resultKey=null;venteCoverageState.key=null;venteCoverageState.keyBody=null;}}
+ finally{if(venteCoverageCurrent(requestId,baseKey)){venteCoverageState.loading=false;$("p4-coverage-simulate").disabled=!v.lignes.length;const admissible=venteCoverageState.result?.statut==="CALCUL_ADMISSIBLE_PROVISOIRE"&&venteCoverageState.resultKey===venteCoverageKey(venteState.current,$("p4-coverage-beneficiary").value||null);$("p4-coverage-confirm").hidden=v.etat!=="TRANSMISE"||!admissible;$("p4-coverage-confirm").disabled=!admissible;}}
+});
+$("p4-coverage-confirm").addEventListener("click",async()=>{
+ const v=venteState.current,result=venteCoverageState.result;if(!v||!result||result.statut!=="CALCUL_ADMISSIBLE_PROVISOIRE"||venteCoverageState.confirming)return;
+ const beneficiary=$("p4-coverage-beneficiary").value||null,baseKey=venteCoverageBase(v),expectedKey=venteCoverageKey(v,beneficiary);
+ if(baseKey!==venteCoverageState.baseKey||expectedKey!==venteCoverageState.resultKey||!result.snapshot_hash){venteCoverageInvalidate("Simulation obsolète; relancez le calcul avant confirmation.");return;}
+ if(!beneficiary){venteCoverageInvalidate("Sélectionnez explicitement le bénéficiaire puis relancez le calcul.");return;}
+ if(!window.confirm("Confirmer le snapshot financier de prise en charge de cette vente ? Cette action est immuable et ne crée pas de créance."))return;
+ const body={revision:v.revision,beneficiaire_id:beneficiary,snapshot_hash_attendu:result.snapshot_hash},fingerprint=JSON.stringify(body);
+ if(venteCoverageState.keyBody!==fingerprint){venteCoverageState.key=crypto.randomUUID();venteCoverageState.keyBody=fingerprint;}
+ const requestId=venteCoverageState.requestId;venteCoverageState.confirming=true;$("p4-coverage-confirm").disabled=true;
+ try{
+  const confirmed=await venteCoverageRequest(venteCoverageRoot()+`/${v.id}/prise-en-charge/confirmer`,"POST",{...body,cle:venteCoverageState.key});
+  if(!venteCoverageCurrent(requestId,baseKey)||expectedKey!==venteCoverageKey(venteState.current,$("p4-coverage-beneficiary").value||null))return;
+   venteCoverageState.result={statut:"CONFIRME",snapshot:confirmed};venteCoverageState.resultKey=expectedKey;$("p4-coverage-result").textContent=`Snapshot confirmé · total ${venteMoney(confirmed.total_xaf)} · organismes ${venteMoney(confirmed.total_organismes_xaf)} · part client ${venteMoney(confirmed.part_client_xaf)} · aucune créance créée.`;venteCoverageParts({...confirmed.snapshot,quotas_individuels:confirmed.quotas_individuels||[]});$("p4-coverage-confirm").hidden=true;venteCoverageLoadBalances();
+ }catch(e){if(venteCoverageCurrent(requestId,baseKey)){if(e.status>=400&&e.status<500)venteCoverageInvalidate(e.message);else $("p4-coverage-result").textContent="Réponse de confirmation incertaine; retentez sans modifier la vente ni le bénéficiaire. "+e.message;}}
+ finally{if(venteCoverageCurrent(requestId,baseKey)){venteCoverageState.confirming=false;$("p4-coverage-confirm").disabled=venteCoverageState.result?.statut!=="CALCUL_ADMISSIBLE_PROVISOIRE";}}
+});
+$("p4-coverage-beneficiary").addEventListener("change",()=>venteCoverageInvalidate("Bénéficiaire modifié; relancez le calcul."));
+$("p4-coverage-balance").addEventListener("click",()=>venteCoverageLoadBalances());
 function venteClientPicker(v,active){
  const box=$("p4-client"),allowed=authHas("client.consulter")&&authHas("vente.preparer",v.emplacement_id);
  box.hidden=!allowed;if(!allowed)return;
@@ -90,7 +172,26 @@ function ventePicker(entry,qty,options={}){
  search.addEventListener("input",()=>{clearTimeout(timer);version++;page=1;product.value="";pack.replaceChildren(new Option("Recherche en cours",""));timer=setTimeout(load,220);});search.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();clearTimeout(timer);load(true);}});pack.addEventListener("change",selected);pack.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();selected();qty.focus();}});
 }
 function venteRemove(){const row=venteSelected();if(venteState.current.etat!=="PREPARATION")return;venteModal("Retirer la ligne","vente.preparer",f=>{stockText(f,row.designation+" · "+row.conditionnement+" — les réservations seront libérées.");},(d,k,e,id)=>venteRequest(`/${id}/lignes/${row.id}/retirer`,"POST",k));}
-async function venteAction(name){if(!venteState.current||venteState.busy)return;const permission={attendre:"vente.preparer",reprendre:"vente.preparer",valider:"vente.valider"}[name];if(!venteAllowed(permission))return;venteBusy(true);try{const v=venteState.current;const result=await venteRequest(`/${v.id}/${name}`,"POST",{cle:crypto.randomUUID(),revision:v.revision});venteState.current=result;await venteLoad();$("p4-message").textContent="Transition enregistrée : "+result.etat;$("p4-title").focus();}finally{venteBusy(false);}}
+async function venteAction(name){
+ if(!venteState.current||venteState.busy)return;
+ const permission={attendre:"vente.preparer",reprendre:"vente.preparer",valider:"vente.valider"}[name];
+ if(!venteAllowed(permission)){
+  if(name==="valider")$("p4-message").textContent="Validation refusée : permission vente.valider requise pour cet emplacement.";
+  return;
+ }
+ venteBusy(true);
+ if(name==="valider")$("p4-message").textContent="Validation de la préparation en cours…";
+ try{
+  const v=venteState.current;
+  const result=await venteRequest(`/${v.id}/${name}`,"POST",{cle:crypto.randomUUID(),revision:v.revision});
+  venteState.current=result;
+  await venteLoad();
+  $("p4-message").textContent="Transition enregistrée : "+result.etat;
+  $("p4-title").focus();
+ }catch(e){
+  $("p4-message").textContent=(name==="valider"?"Validation interrompue : ":"Action interrompue : ")+e.message;
+ }finally{venteBusy(false);}
+}
 function venteTransmit(){if(venteState.current?.etat!=="VALIDEE_PREPARATION")return;venteModal("Transmettre à la caisse — sans encaissement","vente.transmettre",f=>{const select=stockField(f,"caisse_id","Caisse destinataire","select");stockOptions(select,venteState.context.emplacements.find(l=>l.id===venteState.current.emplacement_id)?.caisses||[]);stockText(f,"Les réservations restent actives ; aucune quantité physique n’est consommée.");},(d,k,e,id)=>venteRequest(`/${id}/transmettre`,"POST",{...k,caisse_id:d.caisse_id}));}
 function venteCancel(){venteModal("Annuler et libérer les réservations","vente.annuler",f=>{stockField(f,"justification","Motif obligatoire","textarea");},(d,k,e,id)=>venteRequest(`/${id}/annuler`,"POST",{...k,...d}));}
 function venteDiscount(individual){if(venteState.current?.etat!=="PREPARATION")return;const row=individual?venteSelected():null;venteModal(individual?"Demande de remise ligne":"Demande de remise globale","vente.remise.demander",f=>{stockText(f,row?row.designation+" · "+row.conditionnement:"Sur le solde TTC après remises individuelles autorisées");const type=stockField(f,"type","Type de remise","select");type.add(new Option("Pourcentage TTC","POURCENTAGE"));type.add(new Option("Montant FCFA TTC","MONTANT_XAF"));const value=stockField(f,"valeur","Valeur demandée","number");value.min="0.01";value.step="0.01";stockField(f,"justification","Justification","textarea");stockText(f,"Une demande seule ne modifie pas le prix ; elle bloque la validation jusqu’à décision.");},(d,k,e,id)=>venteRequest(`/${id}/remises`,"POST",{...k,...d,ligne_id:row?.id||null}));}
