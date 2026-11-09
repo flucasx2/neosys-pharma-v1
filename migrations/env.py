@@ -27,6 +27,7 @@ from neosys_pharma.infrastructure import organisation_models  # registers ORM me
 from neosys_pharma.infrastructure import securite_models
 from neosys_pharma.infrastructure import authentification_models
 from neosys_pharma.infrastructure import catalogue_models
+from neosys_pharma.infrastructure import promotion_models, package_models
 
 from neosys_pharma.infrastructure import tarification_models, import_catalogue_models
 
