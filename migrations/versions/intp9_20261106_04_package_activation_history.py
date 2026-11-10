@@ -11,11 +11,6 @@ depends_on = None
 
 
 def upgrade():
-    op.create_unique_constraint(
-        "uq_p9_package_version_composition_org",
-        "p9_package_composition_versions",
-        ["id_version", "composition_id", "organisation_id"],
-    )
     op.create_table(
         "p9_package_activation_events",
         sa.Column("id_evenement", sa.Uuid(), nullable=False),
@@ -103,4 +98,3 @@ def downgrade():
     op.drop_index("ix_p9_package_activation_events_composition_id", table_name="p9_package_activation_events")
     op.drop_index("ix_p9_package_activation_events_organisation_id", table_name="p9_package_activation_events")
     op.drop_table("p9_package_activation_events")
-    op.drop_constraint("uq_p9_package_version_composition_org", "p9_package_composition_versions", type_="unique")

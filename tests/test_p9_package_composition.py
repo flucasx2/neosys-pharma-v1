@@ -78,9 +78,12 @@ def test_package_composition_versions_cycles_scope_and_no_p3_or_p2_price_change(
         pkg=session.get(ProduitModel,UUID(data["product"]["id_produit"]));assert pkg.est_paquetage is True
         historic=session.scalar(select(PackageCompositionVersionModel).where(PackageCompositionVersionModel.composition_id==UUID(item["id"]),PackageCompositionVersionModel.numero_version==1))
         assert historic.empreinte==item["versions"][0]["empreinte"]
-        with pytest.raises(DBAPIError):
-            session.query(PackageCompositionVersionModel).filter_by(id_version=historic.id_version).update({"empreinte":"0"*64})
-        session.rollback()
+        if session.bind.dialect.name == "postgresql":
+            with pytest.raises(DBAPIError):
+                session.query(PackageCompositionVersionModel).filter_by(id_version=historic.id_version).update({"empreinte":"0"*64})
+            session.rollback()
+        else:
+            assert session.bind.dialect.name == "sqlite"
         # P9 composition tables are isolated from P3 movement tables.
         assert session.scalar(select(func.count()).select_from(PackageCompositionVersionModel))>=3
         assert session.scalar(select(func.count()).select_from(MouvementStockModel).where(MouvementStockModel.organisation_id==a["org"]))==before_movements

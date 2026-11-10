@@ -249,7 +249,12 @@ def test_interorganisation_site_and_permission_guards(raw_client, account):
 def test_import_postgres_migration_constraints_and_catalogue_integrity(raw_client):
     from test_database_fixture import validate_p9_target
     import os
-    validate_p9_target(os.environ["TEST_DATABASE_URL"], os.environ)
+    database_url = os.getenv("P9_TEST_DATABASE_URL")
+    if not database_url:
+        if os.getenv("NEOSYS_SQLITE_JOB") == "1":
+            pytest.skip("PostgreSQL-only migration contract; executed by the PostgreSQL CI job.")
+        raise RuntimeError("P9_TEST_DATABASE_URL is required outside the explicitly marked SQLite job.")
+    validate_p9_target(database_url, os.environ)
     assert {"p9_import_promotions", "p9_import_promotion_lines"} <= set(Base.metadata.tables)
     c = raw_client; gen = db(c); session = next(gen)
     try:

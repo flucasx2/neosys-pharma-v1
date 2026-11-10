@@ -33,7 +33,9 @@ def upgrade():
         sa.ForeignKeyConstraint(["composition_id", "organisation_id"], ["p9_package_compositions.id_composition", "p9_package_compositions.organisation_id"], name="fk_p9_package_version_parent_org"),
         sa.ForeignKeyConstraint(["auteur_id", "organisation_id"], ["utilisateurs.id_utilisateur", "utilisateurs.organisation_id"], name="fk_p9_package_version_author_org"),
         sa.ForeignKeyConstraint(["organisation_id"], ["organisations.id_organisation"]), sa.UniqueConstraint("composition_id", "numero_version", name="uq_p9_package_version_number"),
-        sa.UniqueConstraint("id_version", "organisation_id", name="uq_p9_package_version_org"), sa.CheckConstraint("numero_version >= 1", name="ck_p9_package_version_number"),
+        sa.UniqueConstraint("id_version", "organisation_id", name="uq_p9_package_version_org"),
+        sa.UniqueConstraint("id_version", "composition_id", "organisation_id", name="uq_p9_package_version_composition_org"),
+        sa.CheckConstraint("numero_version >= 1", name="ck_p9_package_version_number"),
         sa.CheckConstraint("fin IS NULL OR fin >= debut", name="ck_p9_package_version_period"), sa.CheckConstraint("length(empreinte) = 64", name="ck_p9_package_version_hash"))
     for field in ("composition_id", "organisation_id"):
         op.create_index(f"ix_p9_package_composition_versions_{field}", "p9_package_composition_versions", [field])

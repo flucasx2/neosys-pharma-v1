@@ -75,6 +75,8 @@ jobs:
           python-version: '3.14'
       - run: python -m pip install -e '.[dev]'
       - name: SQLite complete suite including HTTP authorization and CSRF
+        env:
+          NEOSYS_SQLITE_JOB: '1'
         run: pytest -q
 
   postgres:
@@ -128,6 +130,33 @@ jobs:
               c.execute("COMMENT ON DATABASE neosys_p405_migrations IS 'NEOSYS_P405_MIGRATIONS_DISPOSABLE'")
               c.execute('CREATE DATABASE neosys_p4b_migration')
               c.execute('CREATE DATABASE neosys_p4c_migration')
+          PY
+      - name: Dedicated disposable P9 database
+        env:
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          POSTGRES_SERVICE_URL: postgresql://neosys_test:isolated_ci_only@localhost:5432/neosys_p4p5_ci
+          P9_TEST_PASSWORD: isolated_p9_ci_only
+        run: |
+          python - <<'PY'
+          import hashlib, os
+          import psycopg
+          suffix = hashlib.sha256(f"{os.environ['GITHUB_RUN_ID']}-p9".encode()).hexdigest()[:8]
+          run_id = f"p9dev01_{suffix}"
+          database = f"neosys_p9_test_{run_id}"
+          project = f"neosys-p9-dev-01-{run_id}"
+          with psycopg.connect(os.environ["POSTGRES_SERVICE_URL"], autocommit=True) as c:
+              c.execute("CREATE ROLE neosys_p9_test LOGIN PASSWORD %s", (os.environ["P9_TEST_PASSWORD"],))
+              c.execute(f'CREATE DATABASE "{database}" OWNER neosys_p9_test')
+              c.execute(f"COMMENT ON DATABASE \"{database}\" IS 'NeoSys P9 disposable test database'")
+          p9_admin_url = os.environ["POSTGRES_SERVICE_URL"].rsplit("/", 1)[0] + "/" + database
+          with psycopg.connect(p9_admin_url, autocommit=True) as c:
+              c.execute("CREATE EXTENSION IF NOT EXISTS btree_gist")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"P9_TEST_RUN_ID={run_id}\n")
+              env.write(f"P9_TEST_DATABASE={database}\n")
+              env.write(f"P9_TEST_PROJECT={project}\n")
+              env.write("P9_TEST_DISPOSABLE=1\n")
+              env.write(f"P9_TEST_DATABASE_URL=postgresql+psycopg://neosys_p9_test:{os.environ['P9_TEST_PASSWORD']}@localhost:5432/{database}\n")
           PY
       - name: PostgreSQL suite, concurrency, security and migration cycles
         env:

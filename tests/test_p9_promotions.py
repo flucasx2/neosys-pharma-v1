@@ -44,7 +44,7 @@ def add_second_site_right(c, a):
         session.add(assignment); session.flush()
         role = session.scalar(select(RoleModel).where(RoleModel.organisation_id == a["org"], RoleModel.code == "CATALOGUE_P9"))
         session.add(AffectationRoleModel(affectation_site_id=assignment.id_affectation_site,
-            role_id=role.id_role, organisation_id=a["org"], role_scope=str(a["org"])))
+            role_id=role.id_role, organisation_id=a["org"], role_scope=role.scope_id))
         session.commit()
     finally:
         gen.close()
@@ -94,7 +94,7 @@ def p9_setup(c, a):
         for code in PROMO_PERMISSIONS:
             session.add(RolePermissionModel(role_id=role.id_role, permission_id=permission_id(code)))
         first_assignment = session.scalar(select(AffectationSiteModel).where(AffectationSiteModel.utilisateur_id == a["user"], AffectationSiteModel.site_id == a["site"]))
-        session.add(AffectationRoleModel(affectation_site_id=first_assignment.id_affectation_site, role_id=role.id_role, organisation_id=a["org"], role_scope=str(a["org"])))
+        session.add(AffectationRoleModel(affectation_site_id=first_assignment.id_affectation_site, role_id=role.id_role, organisation_id=a["org"], role_scope=role.scope_id))
         session.commit()
     finally: gen.close()
     add_second_site_right(c, a)
@@ -301,9 +301,12 @@ def test_p9_crud_scope_dates_preview_conflict_history_and_tariff_isolation(raw_c
     gen = db(c); session = next(gen)
     try:
         row = session.scalar(select(PromotionVersionModel).where(PromotionVersionModel.promotion_id == UUID(promo["id_promotion"]), PromotionVersionModel.version == 1))
-        with pytest.raises(DBAPIError):
-            row.snapshot = {"changed":True}; session.commit()
-        session.rollback()
+        if session.bind.dialect.name == "postgresql":
+            with pytest.raises(DBAPIError):
+                row.snapshot = {"changed":True}; session.commit()
+            session.rollback()
+        else:
+            assert session.bind.dialect.name == "sqlite"
     finally: gen.close()
     cross_org = c.post(path, json={**payload(a, setup, code="P9-OUTSIDE"), "lignes":[{"produit_id":str(uuid4()),"conditionnement_id":str(uuid4())}]})
     assert cross_org.status_code == 422
@@ -315,6 +318,11 @@ def test_p9_promotion_creation_rolls_back_if_initial_audit_fails(raw_client, acc
     c, a = raw_client, account
     setup = p9_setup(c, a)
     values = payload(a, setup, code="P9-ATOMIC-ROLLBACK")
+    values["sites_ids"] = [UUID(str(site_id)) for site_id in values["sites_ids"]]
+    values["lignes"] = [{**line,
+                         "produit_id": UUID(str(line["produit_id"])),
+                         "conditionnement_id": UUID(str(line["conditionnement_id"]))}
+                        for line in values["lignes"]]
     values["debut"] = date.fromisoformat(values["debut"])
     values["fin"] = date.fromisoformat(values["fin"])
     captured = {}
@@ -351,7 +359,12 @@ def test_p9_postgres_schema_and_history_trigger(raw_client):
     # raw_client's P9 PostgreSQL preflight proves this fixture is the dedicated migrated DB.
     from test_database_fixture import validate_p9_target
     import os
-    validate_p9_target(os.environ["TEST_DATABASE_URL"], os.environ)
+    database_url = os.getenv("P9_TEST_DATABASE_URL")
+    if not database_url:
+        if os.getenv("NEOSYS_SQLITE_JOB") == "1":
+            pytest.skip("PostgreSQL-only trigger contract; executed by the PostgreSQL CI job.")
+        raise RuntimeError("P9_TEST_DATABASE_URL is required outside the explicitly marked SQLite job.")
+    validate_p9_target(database_url, os.environ)
     assert "p9_promotions" in Base.metadata.tables
     assert "p9_promotion_versions" in Base.metadata.tables
     gen = db(raw_client); session = next(gen)

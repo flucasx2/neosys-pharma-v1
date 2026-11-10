@@ -40,7 +40,22 @@ def cycle(url,monkeypatch):
         # actual migration upgrade so 20261028_02 still creates it normally.
         compensation_table=CompensationCreanceOrganismeModel.__table__
         assert not sa.inspect(engine).has_table(compensation_table.name)
+        assert "est_paquetage" not in {
+            column["name"] for column in sa.inspect(engine).get_columns("catalogue_produits")
+        }
         compensation_table.create(engine)
+        # The current P9 catalogue mapping selects est_paquetage while this
+        # fixture deliberately stages data at the pre-P9 20261019_05 schema.
+        # Add a fixture-only compatibility column for those application calls;
+        # remove it before running the migration chain under test.
+        with engine.begin() as connection:
+            connection.execute(sa.text(
+                "ALTER TABLE catalogue_produits "
+                "ADD COLUMN est_paquetage BOOLEAN NOT NULL DEFAULT FALSE"
+            ))
+            connection.execute(sa.text(
+                "ALTER TABLE vente_lignes ADD COLUMN promotion_appliquee JSON"
+            ))
         try:
             with TestClient(app) as c:
                 a=account_fixture.__wrapped__(c);sale,session,calc=prepare(c,a);real,_=realise(c,a,sale,session,calc)
@@ -49,6 +64,16 @@ def cycle(url,monkeypatch):
                 realisation_day=instant.astimezone(timezone.utc).date() if instant.tzinfo else instant.date()
         finally:
             compensation_table.drop(engine)
+            with engine.begin() as connection:
+                connection.execute(sa.text(
+                    "ALTER TABLE vente_lignes DROP COLUMN promotion_appliquee"
+                ))
+                connection.execute(sa.text(
+                    "ALTER TABLE catalogue_produits DROP COLUMN est_paquetage"
+                ))
+            assert "est_paquetage" not in {
+                column["name"] for column in sa.inspect(engine).get_columns("catalogue_produits")
+            }
         command.upgrade(cfg,'20261019_06')
         command.upgrade(cfg,'head');command.check(cfg);engine.dispose()
         with factory() as s:

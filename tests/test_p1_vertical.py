@@ -21,9 +21,14 @@ def raw_client(monkeypatch):
     monkeypatch.setenv("AUTH_COOKIE_SECURE", "false")
     from neosys_pharma.infrastructure.config import get_settings
     get_settings.cache_clear()
+    current_test = os.getenv("PYTEST_CURRENT_TEST", "")
+    is_p9_test = "test_p9_" in current_test
     url = os.getenv("TEST_DATABASE_URL", "sqlite+pysqlite://")
-    if "test_p9_" in os.getenv("PYTEST_CURRENT_TEST", "") and not url.startswith("sqlite"):
+    if is_p9_test and os.getenv("P9_TEST_DATABASE_URL"):
+        url = os.environ["P9_TEST_DATABASE_URL"]
+    if is_p9_test and not url.startswith("sqlite"):
         from test_database_fixture import validate_p9_target
+        monkeypatch.setenv("DATABASE_URL", url)
         validate_p9_target(url, os.environ)
     options = {"connect_args": {"check_same_thread": False}, "poolclass": StaticPool} if url.startswith("sqlite") else {}
     engine = create_engine(url, **options)
@@ -37,6 +42,10 @@ def raw_client(monkeypatch):
         def foreign_keys(connection, _):
             connection.execute("PRAGMA foreign_keys=ON")
     # TEST_DATABASE_URL must designate a disposable database, never a live one.
+    if is_p9_test and not url.startswith("sqlite"):
+        # P9 tests that depend on database-enforced history/constraints must
+        # start from the real migrated schema, never ORM create_all alone.
+        command.upgrade(Config("alembic.ini"), "head")
     Base.metadata.create_all(engine)
     factory = sessionmaker(engine)
     from neosys_pharma.infrastructure.securite_repository import installer_catalogue_systeme
@@ -70,6 +79,11 @@ def raw_client(monkeypatch):
             test_client._p4p5_commit_fixture_state = commit_fixture_state
         yield test_client
     Base.metadata.drop_all(engine)
+    if is_p9_test and not url.startswith("sqlite"):
+        with engine.begin() as connection:
+            connection.execute(text("DROP TABLE IF EXISTS alembic_version"))
+            connection.execute(text("DROP FUNCTION IF EXISTS p9_reject_package_activation_event_change() CASCADE"))
+            connection.execute(text("DROP FUNCTION IF EXISTS p9_reject_package_history_change() CASCADE"))
     if native_engine is not None:
         native_engine.dispose()
     engine.dispose()

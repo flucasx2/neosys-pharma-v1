@@ -1,6 +1,6 @@
 from datetime import date
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import select, func
 
@@ -27,7 +27,7 @@ def grant_promotion_controls(client, a, product_id):
                     RolePermissionModel.role_id==role.id_role,
                     RolePermissionModel.permission_id==permission_id(code))):
                 session.add(RolePermissionModel(role_id=role.id_role,permission_id=permission_id(code)))
-        product=session.get(ProduitModel,product_id)
+        product=session.get(ProduitModel,UUID(product_id))
         category=session.get(CategorieProduitModel,product.categorie_id)
         category.promotion_autorisee=True
         session.commit()
@@ -66,7 +66,7 @@ def test_promotion_snapshot_at_p4_confirmation_and_no_manual_cumulative_discount
     gen=db(client);session=next(gen)
     try:
         assert session.scalar(select(func.count()).select_from(DemandeRemiseModel).where(
-            DemandeRemiseModel.vente_id==sale["id"]))==0
+            DemandeRemiseModel.vente_id==UUID(sale["id"])))==0
     finally:gen.close()
 
     confirmed=vente_act(client,a,sale,"valider")

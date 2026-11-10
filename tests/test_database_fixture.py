@@ -19,17 +19,25 @@ def validate_p9_target(url: str, environment):
         or database != expected_database
         or project != "neosys-p9-dev-01-" + run_id
         or parsed.get_backend_name() != "postgresql"
-        or parsed.host != "p9-test-db"
+        or parsed.host not in {"p9-test-db", "localhost", "127.0.0.1"}
         or parsed.port != 5432
         or parsed.username != "neosys_p9_test"
         or parsed.database != database
         or environment.get("DATABASE_URL") != url
-        or environment.get("TEST_DATABASE_URL") != url
+        or environment.get("P9_TEST_DATABASE_URL") != url
     ):
         raise RuntimeError("Identité de campagne PostgreSQL P9 jetable absente ou incohérente.")
     for key, value in environment.items():
         if value and (key.endswith("URL") or key.endswith("_URL")):
-            if key not in {"DATABASE_URL", "TEST_DATABASE_URL"} or value != url:
+            if key in {"DATABASE_URL", "P9_TEST_DATABASE_URL"} and value == url:
+                continue
+            if key.startswith("TEST_"):
+                other = make_url(value)
+                if other.get_backend_name() == "postgresql" and other.host in {"localhost", "127.0.0.1"}:
+                    continue
+            if key == "TEST_DATABASE_URL" and value == url:
+                continue
+            else:
                 raise RuntimeError("URL héritée ou ambiguë; cible P9 refusée.")
 
     engine = create_engine(url, connect_args={"connect_timeout": 5})
