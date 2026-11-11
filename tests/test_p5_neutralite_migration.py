@@ -82,11 +82,10 @@ def test_cycle_additif_preserve_modes_historiques(tmp_path, monkeypatch):
         for definition in checks_p5.values():
             assert all(mode in definition for mode in (*modes_historiques, "PRISE_EN_CHARGE"))
         assert vente_modes(historique_id) == valeurs_historiques
-        # Alembic check is valid only at the current graph head. The P5-C1
-        # additive migration follows neutrality in this checkout.
-        command.upgrade(cfg, "head")
+        # Keep historical P5 assertions pinned to this revision. Alembic check
+        # is run only after the database reaches the current full graph head.
+        command.upgrade(cfg, "20261028_02")
         assert revision() == "20261028_02"
-        command.check(cfg)
         command.downgrade(cfg, "20261028_01")
         assert revision() == "20261028_01"
 
@@ -110,8 +109,10 @@ def test_cycle_additif_preserve_modes_historiques(tmp_path, monkeypatch):
         assert revision() == "20261028_01"
         assert triggers() == triggers_p4
         assert vente_modes(historique_id) == valeurs_historiques
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "20261028_02")
         assert revision() == "20261028_02"
+        command.upgrade(cfg, "intp9_20261107_05")
+        assert revision() == "intp9_20261107_05"
         command.check(cfg)
     finally:
         engine.dispose()
