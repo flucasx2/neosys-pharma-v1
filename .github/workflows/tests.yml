@@ -140,12 +140,16 @@ jobs:
           python - <<'PY'
           import hashlib, os
           import psycopg
+          from psycopg import sql
           suffix = hashlib.sha256(f"{os.environ['GITHUB_RUN_ID']}-p9".encode()).hexdigest()[:8]
           run_id = f"p9dev01_{suffix}"
           database = f"neosys_p9_test_{run_id}"
           project = f"neosys-p9-dev-01-{run_id}"
           with psycopg.connect(os.environ["POSTGRES_SERVICE_URL"], autocommit=True) as c:
-              c.execute("CREATE ROLE neosys_p9_test LOGIN PASSWORD %s", (os.environ["P9_TEST_PASSWORD"],))
+              c.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                  sql.Identifier("neosys_p9_test"),
+                  sql.Literal(os.environ["P9_TEST_PASSWORD"]),
+              ))
               c.execute(f'CREATE DATABASE "{database}" OWNER neosys_p9_test')
               c.execute(f"COMMENT ON DATABASE \"{database}\" IS 'NeoSys P9 disposable test database'")
           p9_admin_url = os.environ["POSTGRES_SERVICE_URL"].rsplit("/", 1)[0] + "/" + database
