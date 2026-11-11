@@ -142,6 +142,7 @@ jobs:
         run: |
           python - <<'PY'
           import hashlib, os
+          import subprocess, sys
           import psycopg
           from psycopg import sql
           suffix = hashlib.sha256(f"{os.environ['GITHUB_RUN_ID']}-p9".encode()).hexdigest()[:8]
@@ -158,12 +159,26 @@ jobs:
           p9_admin_url = os.environ["POSTGRES_SERVICE_URL"].rsplit("/", 1)[0] + "/" + database
           with psycopg.connect(p9_admin_url, autocommit=True) as c:
               c.execute("CREATE EXTENSION IF NOT EXISTS btree_gist")
+          # Keep this database as an untouched migrated template. PostgreSQL
+          # tests clone it per P9 test case; fixture teardown can then never
+          # make the next case replay migrations over orphaned P5 functions.
+          template_environment = os.environ.copy()
+          template_environment["DATABASE_URL"] = (
+              f"postgresql+psycopg://neosys_p9_test:{os.environ['P9_TEST_PASSWORD']}"
+              f"@localhost:5432/{database}"
+          )
+          subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
+                         env=template_environment, check=True)
+          subprocess.run([sys.executable, "-m", "alembic", "current"],
+                         env=template_environment, check=True)
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
               env.write(f"P9_TEST_RUN_ID={run_id}\n")
               env.write(f"P9_TEST_DATABASE={database}\n")
               env.write(f"P9_TEST_PROJECT={project}\n")
               env.write("P9_TEST_DISPOSABLE=1\n")
               env.write(f"P9_TEST_DATABASE_URL=postgresql+psycopg://neosys_p9_test:{os.environ['P9_TEST_PASSWORD']}@localhost:5432/{database}\n")
+              env.write("P9_TEST_ADMIN_DSN=postgresql://neosys_test:isolated_ci_only@localhost:5432/postgres\n")
+              env.write("P9_TEST_ADMIN_DATABASE=postgres\n")
           PY
       - name: PostgreSQL suite, concurrency, security and migration cycles
         env:
