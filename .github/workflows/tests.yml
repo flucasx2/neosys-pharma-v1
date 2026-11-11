@@ -126,10 +126,13 @@ jobs:
               c.execute('CREATE DATABASE neosys_p5c_migrations_ci')
               c.execute("COMMENT ON DATABASE neosys_p5c_migrations_ci IS 'NEOSYS_P5C_DISPOSABLE'")
               c.execute('CREATE DATABASE neosys_migration')
+              c.execute("COMMENT ON DATABASE neosys_migration IS 'NEOSYS_MIGRATION_DISPOSABLE_CI'")
               c.execute('CREATE DATABASE neosys_p405_migrations')
               c.execute("COMMENT ON DATABASE neosys_p405_migrations IS 'NEOSYS_P405_MIGRATIONS_DISPOSABLE'")
               c.execute('CREATE DATABASE neosys_p4b_migration')
+              c.execute("COMMENT ON DATABASE neosys_p4b_migration IS 'NEOSYS_P4B_MIGRATION_DISPOSABLE_CI'")
               c.execute('CREATE DATABASE neosys_p4c_migration')
+              c.execute("COMMENT ON DATABASE neosys_p4c_migration IS 'NEOSYS_P4C_MIGRATION_DISPOSABLE_CI'")
           PY
       - name: Dedicated disposable P9 database
         env:
@@ -176,11 +179,14 @@ jobs:
           TEST_P5C_MIGRATION_URL: postgresql+psycopg://neosys_test:isolated_ci_only@localhost:5432/neosys_p5c_migrations_ci
           P5C_CONFIRM_DATABASE: neosys_p5c_migrations_ci
           TEST_MIGRATION_DATABASE_URL: postgresql+psycopg://neosys_test:isolated_ci_only@localhost:5432/neosys_migration
+          TEST_MIGRATION_CONFIRM_DATABASE: neosys_migration
           TEST_P405_MIGRATION_DATABASE_URL: postgresql+psycopg://neosys_test:isolated_ci_only@localhost:5432/neosys_p405_migrations
           P405_CONFIRM_DATABASE: neosys_p405_migrations
           CI: 'true'
           TEST_P4B_MIGRATION_DATABASE_URL: postgresql+psycopg://neosys_test:isolated_ci_only@localhost:5432/neosys_p4b_migration
           TEST_P4C_MIGRATION_DATABASE_URL: postgresql+psycopg://neosys_test:isolated_ci_only@localhost:5432/neosys_p4c_migration
+          P4B_CONFIRM_DATABASE: neosys_p4b_migration
+          P4C_CONFIRM_DATABASE: neosys_p4c_migration
           P4B_CI_DISPOSABLE_DATABASE: '1'
           P4C_CI_DISPOSABLE_DATABASE: '1'
         run: pytest -q

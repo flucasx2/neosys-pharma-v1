@@ -24,6 +24,13 @@ with sync_playwright() as playwright:
         else:
             page.keyboard.press('Backspace')
 
+    def fill_field(locator, value):
+        # This form remains mounted while the client/organism list refreshes.
+        # Fill the newly reused form control directly, then assert its value
+        # before submitting so an asynchronous UI issue remains observable.
+        locator.fill(str(value))
+        expect(locator).to_have_value(str(value))
+
     def activate(locator):
         locator.focus()
         page.keyboard.press('Enter')
@@ -127,8 +134,9 @@ with sync_playwright() as playwright:
     expect(page.locator('#clients-organisms')).to_contain_text('Organisme principal QA')
 
     create_organism = page.locator('#clients-organism-create')
-    type_field(create_organism.locator('[name=code]'), 'P4B-COMPLEMENT')
-    type_field(create_organism.locator('[name=nom]'), 'Organisme complémentaire QA')
+    create_organism.wait_for(state='visible')
+    fill_field(create_organism.locator('[name=code]'), 'P4B-COMPLEMENT')
+    fill_field(create_organism.locator('[name=nom]'), 'Organisme complémentaire QA')
     assert create_organism.locator('[name=code]').input_value() == 'P4B-COMPLEMENT'
     assert create_organism.locator('[name=nom]').input_value() == 'Organisme complémentaire QA'
     with page.expect_response(lambda response: response.request.method == 'POST' and response.url.endswith('/organismes'), timeout=5000) as complementary_response:
