@@ -337,7 +337,23 @@ def test_migration_p3_additive_retour_p2_preserve_catalogue_et_permissions(tmp_p
             for x in (organisation,site,location):orgrepo.ajouter(x)
             SqlAlchemySecuriteRepository(s).ajouter(user);s.commit()
             catalogue=CatalogueService(SqlAlchemyCatalogueRepository(s));cat=CategorieProduit(organisation_id=organisation.id_organisation,code='ÉTÉ',nom='Catégorie existante');catalogue.enregistrer(cat)
-            produit=Produit(organisation_id=organisation.id_organisation,nom='Produit existant',categorie_id=cat.id_categorie,description='Commentaire historique en casse naturelle.');pack=Conditionnement(organisation_id=organisation.id_organisation,produit_id=produit.id_produit,code='B20',libelle='Boîte existante');catalogue.enregistrer(produit,nouveau=True,premier_conditionnement=pack)
+            # Persist historical catalogue rows through explicit P2 columns:
+            # the current ORM mapping includes additive fields absent at 6bc8179d433e.
+            from uuid import uuid4
+            from sqlalchemy import insert
+            from neosys_pharma.infrastructure.catalogue_models import ConditionnementModel, ProduitModel
+            produit=Produit(organisation_id=organisation.id_organisation,nom='Produit existant',categorie_id=cat.id_categorie,description='Commentaire historique en casse naturelle.')
+            pack=Conditionnement(organisation_id=organisation.id_organisation,produit_id=produit.id_produit,code='B20',libelle='Boîte existante')
+            s.execute(insert(ProduitModel.__table__).values(
+                id_produit=produit.id_produit, organisation_id=produit.organisation_id,
+                categorie_id=produit.categorie_id, nom=produit.nom, description=produit.description,
+                actif=True,
+            ))
+            s.execute(insert(ConditionnementModel.__table__).values(
+                id_conditionnement=pack.id_conditionnement, organisation_id=pack.organisation_id,
+                produit_id=pack.produit_id, code=pack.code, libelle=pack.libelle, actif=True,
+            ))
+            s.flush()
             catalogue.enregistrer(ReferenceProduit(organisation_id=organisation.id_organisation,conditionnement_id=pack.id_conditionnement,type_reference=TypeReference.HISTORIQUE,valeur='00MixedCase-P3'))
         command.upgrade(cfg,'head');command.check(cfg)
         with Session(engine) as s:
@@ -351,7 +367,9 @@ def test_migration_p3_additive_retour_p2_preserve_catalogue_et_permissions(tmp_p
             s.rollback()
         command.downgrade(cfg,'6bc8179d433e');assert 'stock_mouvements' not in inspect(engine).get_table_names()
         with Session(engine) as s:
-            assert s.get(ProduitModel,produit.id_produit).description=='Commentaire historique en casse naturelle.'
+            assert s.scalar(select(ProduitModel.description).where(
+                ProduitModel.id_produit == produit.id_produit
+            ))=='Commentaire historique en casse naturelle.'
             assert s.scalar(select(PermissionModel).where(PermissionModel.code=='catalogue.consulter')) is not None
         command.upgrade(cfg,'head');command.check(cfg)
         with Session(engine) as s:

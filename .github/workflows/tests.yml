@@ -64,7 +64,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.sqlite == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,13 +75,15 @@ jobs:
           python-version: '3.14'
       - run: python -m pip install -e '.[dev]'
       - name: SQLite complete suite including HTTP authorization and CSRF
+        env:
+          NEOSYS_SQLITE_JOB: '1'
         run: pytest -q
 
   postgres:
     needs: [changes, sqlite]
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -124,10 +126,59 @@ jobs:
               c.execute('CREATE DATABASE neosys_p5c_migrations_ci')
               c.execute("COMMENT ON DATABASE neosys_p5c_migrations_ci IS 'NEOSYS_P5C_DISPOSABLE'")
               c.execute('CREATE DATABASE neosys_migration')
+              c.execute("COMMENT ON DATABASE neosys_migration IS 'NEOSYS_MIGRATION_DISPOSABLE_CI'")
               c.execute('CREATE DATABASE neosys_p405_migrations')
               c.execute("COMMENT ON DATABASE neosys_p405_migrations IS 'NEOSYS_P405_MIGRATIONS_DISPOSABLE'")
               c.execute('CREATE DATABASE neosys_p4b_migration')
+              c.execute("COMMENT ON DATABASE neosys_p4b_migration IS 'NEOSYS_P4B_MIGRATION_DISPOSABLE_CI'")
               c.execute('CREATE DATABASE neosys_p4c_migration')
+              c.execute("COMMENT ON DATABASE neosys_p4c_migration IS 'NEOSYS_P4C_MIGRATION_DISPOSABLE_CI'")
+          PY
+      - name: Dedicated disposable P9 database
+        env:
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          POSTGRES_SERVICE_URL: postgresql://neosys_test:isolated_ci_only@localhost:5432/neosys_p4p5_ci
+          P9_TEST_PASSWORD: isolated_p9_ci_only
+        run: |
+          python - <<'PY'
+          import hashlib, os
+          import subprocess, sys
+          import psycopg
+          from psycopg import sql
+          suffix = hashlib.sha256(f"{os.environ['GITHUB_RUN_ID']}-p9".encode()).hexdigest()[:8]
+          run_id = f"p9dev01_{suffix}"
+          database = f"neosys_p9_test_{run_id}"
+          project = f"neosys-p9-dev-01-{run_id}"
+          with psycopg.connect(os.environ["POSTGRES_SERVICE_URL"], autocommit=True) as c:
+              c.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                  sql.Identifier("neosys_p9_test"),
+                  sql.Literal(os.environ["P9_TEST_PASSWORD"]),
+              ))
+              c.execute(f'CREATE DATABASE "{database}" OWNER neosys_p9_test')
+              c.execute(f"COMMENT ON DATABASE \"{database}\" IS 'NeoSys P9 disposable test database'")
+          p9_admin_url = os.environ["POSTGRES_SERVICE_URL"].rsplit("/", 1)[0] + "/" + database
+          with psycopg.connect(p9_admin_url, autocommit=True) as c:
+              c.execute("CREATE EXTENSION IF NOT EXISTS btree_gist")
+          # Keep this database as an untouched migrated template. PostgreSQL
+          # tests clone it per P9 test case; fixture teardown can then never
+          # make the next case replay migrations over orphaned P5 functions.
+          template_environment = os.environ.copy()
+          template_environment["DATABASE_URL"] = (
+              f"postgresql+psycopg://neosys_p9_test:{os.environ['P9_TEST_PASSWORD']}"
+              f"@localhost:5432/{database}"
+          )
+          subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
+                         env=template_environment, check=True)
+          subprocess.run([sys.executable, "-m", "alembic", "current"],
+                         env=template_environment, check=True)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"P9_TEST_RUN_ID={run_id}\n")
+              env.write(f"P9_TEST_DATABASE={database}\n")
+              env.write(f"P9_TEST_PROJECT={project}\n")
+              env.write("P9_TEST_DISPOSABLE=1\n")
+              env.write(f"P9_TEST_DATABASE_URL=postgresql+psycopg://neosys_p9_test:{os.environ['P9_TEST_PASSWORD']}@localhost:5432/{database}\n")
+              env.write("P9_TEST_ADMIN_DSN=postgresql://neosys_test:isolated_ci_only@localhost:5432/postgres\n")
+              env.write("P9_TEST_ADMIN_DATABASE=postgres\n")
           PY
       - name: PostgreSQL suite, concurrency, security and migration cycles
         env:
@@ -143,11 +194,14 @@ jobs:
           TEST_P5C_MIGRATION_URL: postgresql+psycopg://neosys_test:isolated_ci_only@localhost:5432/neosys_p5c_migrations_ci
           P5C_CONFIRM_DATABASE: neosys_p5c_migrations_ci
           TEST_MIGRATION_DATABASE_URL: postgresql+psycopg://neosys_test:isolated_ci_only@localhost:5432/neosys_migration
+          TEST_MIGRATION_CONFIRM_DATABASE: neosys_migration
           TEST_P405_MIGRATION_DATABASE_URL: postgresql+psycopg://neosys_test:isolated_ci_only@localhost:5432/neosys_p405_migrations
           P405_CONFIRM_DATABASE: neosys_p405_migrations
           CI: 'true'
           TEST_P4B_MIGRATION_DATABASE_URL: postgresql+psycopg://neosys_test:isolated_ci_only@localhost:5432/neosys_p4b_migration
           TEST_P4C_MIGRATION_DATABASE_URL: postgresql+psycopg://neosys_test:isolated_ci_only@localhost:5432/neosys_p4c_migration
+          P4B_CONFIRM_DATABASE: neosys_p4b_migration
+          P4C_CONFIRM_DATABASE: neosys_p4c_migration
           P4B_CI_DISPOSABLE_DATABASE: '1'
           P4C_CI_DISPOSABLE_DATABASE: '1'
         run: pytest -q
@@ -157,6 +211,8 @@ jobs:
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    container:
+      image: mcr.microsoft.com/playwright/python:v1.58.0-noble
     services:
       postgres:
         image: postgres:17
@@ -164,7 +220,6 @@ jobs:
           POSTGRES_USER: neosys_test
           POSTGRES_PASSWORD: isolated_ci_only
           POSTGRES_DB: neosys_browser
-        ports: ['5432:5432']
         options: >-
           --health-cmd pg_isready
           --health-interval 5s
@@ -179,10 +234,18 @@ jobs:
         with:
           python-version: '3.14'
       - run: python -m pip install -e '.[dev]'
-      - name: Chromium dependencies
+      - name: Verify pinned Playwright Chromium image
         run: |
           python -m pip install playwright==1.58.0
-          python -m playwright install --with-deps chromium
+          python - <<'PY'
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as playwright:
+              chromium = Path(playwright.chromium.executable_path)
+              if not chromium.is_file():
+                  raise SystemExit(f"Pinned Chromium binary is missing: {chromium}")
+              print(f"Playwright Chromium binary available: {chromium}")
+          PY
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -191,6 +254,12 @@ jobs:
           NODE_PATH: /tmp/neosys-dom/node_modules
         run: |
           npm install --prefix /tmp/neosys-dom --no-audit --no-fund jsdom@30.1.3 playwright@1.58.0
+          NODE_PATH=/tmp/neosys-dom/node_modules node - <<'JS'
+          const fs = require('fs');
+          const chromium = require('playwright').chromium.executablePath();
+          if (!fs.existsSync(chromium)) throw new Error(`Pinned Chromium binary is missing: ${chromium}`);
+          console.log(`Node Playwright Chromium binary available: ${chromium}`);
+          JS
           node tests/finitions_caisse_ui.cjs
           node tests/b04_rendu_unit.cjs
           node tests/b04_final_ui.cjs
@@ -221,7 +290,38 @@ jobs:
           CI: 'true'
           P4C4_CI_DISPOSABLE_DATABASE: '1'
           GROUPED_ENCASHMENT_ENABLED: 'true'
-        run: python .ci-control/ci/browser.py
+        run: |
+          node - <<'JS' >/tmp/neosys-postgres-bridge.log 2>&1 &
+          const net = require('net');
+          net.createServer((client) => {
+            const upstream = net.connect(5432, 'postgres');
+            client.pipe(upstream);
+            upstream.pipe(client);
+            const closeBoth = () => { client.destroy(); upstream.destroy(); };
+            client.on('error', closeBoth);
+            upstream.on('error', closeBoth);
+          }).listen(5432, '127.0.0.1');
+          JS
+          python - <<'PY'
+          import time
+          import psycopg
+          dsn = 'postgresql://neosys_test:isolated_ci_only@127.0.0.1:5432/neosys_browser'
+          last_error = None
+          for _ in range(30):
+              try:
+                  with psycopg.connect(dsn, connect_timeout=2) as connection:
+                      database = connection.execute('select current_database()').fetchone()[0]
+                      if database != 'neosys_browser':
+                          raise RuntimeError(f'Unexpected database reached through local bridge: {database}')
+                      print(f'Local-only PostgreSQL bridge reached expected disposable service database: {database}')
+                  break
+              except Exception as error:
+                  last_error = error
+                  time.sleep(1)
+          else:
+              raise RuntimeError(f'Local PostgreSQL bridge did not reach its job service: {last_error}')
+          PY
+          python .ci-control/ci/browser.py
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

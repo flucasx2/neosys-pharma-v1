@@ -1,6 +1,6 @@
 """Les FK composées protègent aussi les écritures SQL inter-organisations."""
 from uuid import UUID
-from sqlalchemy import CheckConstraint, ForeignKey, ForeignKeyConstraint, String, UniqueConstraint, Uuid
+from sqlalchemy import Boolean, CheckConstraint, false, ForeignKey, ForeignKeyConstraint, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 from neosys_pharma.infrastructure.database import Base
 
@@ -68,6 +68,7 @@ class ProduitModel(Base):
     gestion_peremption: Mapped[bool | None] = mapped_column()
     fefo: Mapped[bool | None] = mapped_column()
     promotion_autorisee: Mapped[bool | None] = mapped_column()
+    est_paquetage: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
     description: Mapped[str | None] = mapped_column(String(2000))
     actif: Mapped[bool] = mapped_column(default=True)
 

@@ -39,6 +39,7 @@ class LigneVenteModel(EntiteVente,Base):
     instantane_tarif:Mapped[dict]=mapped_column(JSON)
     montants:Mapped[dict]=mapped_column(JSON)
     remise_appliquee:Mapped[dict|None]=mapped_column(JSON)
+    promotion_appliquee:Mapped[dict|None]=mapped_column(JSON,nullable=True)
 
 class ReservationVenteModel(EntiteVente,Base):
     __tablename__='vente_reservations'

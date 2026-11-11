@@ -1,6 +1,7 @@
 """Plafonds explicites et décisions de remise dans la transaction Vente/P3."""
 from datetime import datetime,timezone
 from decimal import Decimal
+from types import SimpleNamespace
 from sqlalchemy import select
 from neosys_pharma.domain.remises import calculer,montant_remise
 from neosys_pharma.domain.stock import ConflitStock
@@ -15,11 +16,22 @@ class RemisesService:
     remise_model=DemandeRemiseModel
     permission_remise="vente.remise.autoriser"
     def finance(self,v,exclude=None):
-        return calculer([x for x in self.lignes(v) if x.actif],[x for x in self.stock.lignes(self.remise_model,vente_id=v.id) if x.id!=exclude])
+        return calculer(self._finance_lines(v),[x for x in self.stock.lignes(self.remise_model,vente_id=v.id) if x.id!=exclude])
+
+    def _finance_lines(self,v):
+        result=[]
+        for line in self.lignes(v):
+            if not line.actif:continue
+            amounts=(getattr(line,"promotion_appliquee",None) or {}).get("montants")
+            result.append(SimpleNamespace(
+                id=line.id, actif=line.actif, montants=amounts or line.montants,
+                instantane_tarif=line.instantane_tarif,
+            ))
+        return result
 
     def eligible(self,v,r):
         requests=[x for x in self.stock.lignes(self.remise_model,vente_id=v.id) if x.ligne_id!=r.ligne_id and (r.ligne_id is None or x.ligne_id is not None)]
-        finance=calculer([x for x in self.lignes(v) if x.actif],requests)
+        finance=calculer(self._finance_lines(v),requests)
         if r.ligne_id:return Decimal(finance['lignes'][str(r.ligne_id)]['ttc_initial'])
         return sum((Decimal(x['ttc_initial'])-Decimal(x['remise_ligne']) for x in finance['lignes'].values()),Decimal(0))
 
@@ -94,6 +106,8 @@ class RemisesService:
         self.editable(v);self.revision(v,data['revision']);r=self.stock.obtenir(self.remise_model,key)
         if r.vente_id!=v.id:raise PermissionError('Demande d’une autre préparation.')
         if r.statut!='DEMANDEE' or r.revision_vente!=v.revision:raise ConflitStock('Demande obsolète ou déjà décidée.')
+        if data['autoriser'] and hasattr(self,'_assert_no_promotion_for_manual_discount'):
+            self._assert_no_promotion_for_manual_discount(v,r.ligne_id)
         approver=approver or self.stock.user
         before=self.finance(v);eligible=self.eligible(v,r);amount=montant_remise(r.type,r.valeur,eligible)
         cap=self.plafond_applicable(v,approver,r,amount,eligible) if data['autoriser'] else None
