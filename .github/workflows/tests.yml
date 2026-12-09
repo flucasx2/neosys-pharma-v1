@@ -209,7 +209,7 @@ jobs:
   browser:
     needs: [changes, sqlite]
     if: needs.changes.outputs.full == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     container:
       image: mcr.microsoft.com/playwright/python:v1.58.0-noble
@@ -233,6 +233,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
+      - name: Verify CPython SSL support
+        run: python -c "import ssl; print(ssl.OPENSSL_VERSION)"
       - run: python -m pip install -e '.[dev]'
       - name: Verify pinned Playwright Chromium image
         run: |
