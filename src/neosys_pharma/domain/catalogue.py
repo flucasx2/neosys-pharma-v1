@@ -5,6 +5,12 @@ from uuid import UUID, uuid4
 from unicodedata import normalize
 
 
+class OperationAdmissibilite(StrEnum):
+    EXPLOITATION_COMMERCIALE_NORMALE = "EXPLOITATION_COMMERCIALE_NORMALE"
+    COMMANDE_FOURNISSEUR_NORMALE = "COMMANDE_FOURNISSEUR_NORMALE"
+    RECEPTION_FOURNISSEUR = "RECEPTION_FOURNISSEUR"
+
+
 def texte(value: str, maximum: int, *, code=True) -> str:
     # Short business labels use canonical accented uppercase. External identifiers
     # and free text keep their original case and Unicode representation.
@@ -80,6 +86,11 @@ class Produit:
     fefo: bool | None = None
     promotion_autorisee: bool | None = None
     description: str | None = None
+    caracteristiques_techniques: str | None = None
+    decisions_qualification: dict = field(default_factory=dict)
+    etat_qualification: str = "A_QUALIFIER"
+    version_qualification: int = 1
+    empreinte_qualification: str | None = None
     actif: bool = True
     id_produit: UUID = field(default_factory=uuid4)
 
@@ -93,6 +104,12 @@ class Produit:
             self.description = self.description.strip() or None
             if self.description and len(self.description) > 2000:
                 raise ValueError("Description trop longue.")
+        if self.caracteristiques_techniques is not None:
+            self.caracteristiques_techniques = self.caracteristiques_techniques.strip() or None
+            if self.caracteristiques_techniques and len(self.caracteristiques_techniques) > 2000:
+                raise ValueError("Caractéristiques techniques trop longues.")
+        if self.etat_qualification not in {"A_QUALIFIER", "PRET_A_VALIDER", "QUALIFIE", "A_REQUALIFIER"}:
+            raise ValueError("État de qualification invalide.")
 
 
 @dataclass(kw_only=True)
@@ -101,6 +118,9 @@ class Conditionnement:
     produit_id: UUID
     code: str
     libelle: str
+    etat_qualification: str = "A_QUALIFIER"
+    version_qualification: int = 1
+    empreinte_qualification: str | None = None
     actif: bool = True
     id_conditionnement: UUID = field(default_factory=uuid4)
 
@@ -108,6 +128,8 @@ class Conditionnement:
         parent(self.organisation_id)
         parent(self.produit_id)
         self.code, self.libelle = texte(self.code, 80, code=True), texte(self.libelle, 200)
+        if self.etat_qualification not in {"A_QUALIFIER", "PRET_A_VALIDER", "QUALIFIE", "A_REQUALIFIER"}:
+            raise ValueError("État de qualification invalide.")
 
 
 class TypeReference(StrEnum):

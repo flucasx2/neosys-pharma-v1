@@ -1,6 +1,6 @@
 """P4.5 : clôtures et compensations sous le même verrou transactionnel P3/P4."""
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID,uuid4
 from hashlib import sha256
 from sqlalchemy import select,func
 from fastapi.encoders import jsonable_encoder
@@ -12,7 +12,7 @@ from neosys_pharma.domain.stock import ConflitStock,perime
 from neosys_pharma.infrastructure.caisse_models import *
 from neosys_pharma.infrastructure.regularisation_models import *
 from neosys_pharma.infrastructure.vente_models import VenteModel,LigneVenteModel,ReservationVenteModel
-from neosys_pharma.infrastructure.stock_models import StockEmplacementModel,LotModel,AllocationReservationModel,ReservationStockModel
+from neosys_pharma.infrastructure.stock_models import StockEmplacementModel,LotModel,AllocationReservationModel,ReservationStockModel,MouvementStockModel
 from neosys_pharma.infrastructure.organisation_models import CoffreModel,SiteModel,OrganisationModel
 from neosys_pharma.infrastructure.securite_models import UtilisateurModel
 from neosys_pharma.infrastructure.prise_en_charge_models import (
@@ -293,11 +293,146 @@ class RegularisationService:
         )
         if data['liberer']:
             if not all(checks.values()):raise ValueError('Contrôles sanitaires non satisfaits : remise en vente interdite.')
-            self.stock.mouvement(b,q.quantite,0,'RETOUR_LIBERE',str(q.ligne_retour_id),data['justification']);q.etat='LIBEREE'
+            movement=self.stock.mouvement(b,q.quantite,0,'RETOUR_LIBERE',str(q.ligne_retour_id),data['justification']);q.etat='LIBEREE'
         else:
+            movement=None
             q.etat='REFUSEE'
         decision=self.stock.ajouter(DecisionQuarantaineModel,quarantaine_id=q.id,auteur_id=self.stock.user,decision=q.etat,controles=checks,justification=data['justification'])
-        self.trace('DECISION_SANITAIRE',decision=serial(decision));return serial(q)
+        provenance=self._enregistrer_provenance_retour_client(q,decision,movement) if movement else None
+        self.trace('DECISION_SANITAIRE',decision=serial(decision),provenance_couches=provenance);return serial(q)|({'provenance_couches':provenance} if provenance else {})
+
+    def _enregistrer_provenance_retour_client(self,q,decision,movement):
+        """Link a released return to its sale source without creating stock moves."""
+        from neosys_pharma.domain.customer_return_layer_provenance import planifier_provenance_retour_client
+        from neosys_pharma.application.stock_layer_assignment_service import AffectationCoucheError,StockLayerAssignmentService
+        from neosys_pharma.infrastructure.acquisition_cost_models import AffectationCoucheMouvementModel
+        from neosys_pharma.infrastructure.stock_models import MouvementVenteLigneModel,RetourClientCoucheProvenanceModel
+
+        returned_line=self.stock.obtenir(LigneRetourVenteModel,q.ligne_retour_id)
+        balance=self.stock.obtenir(StockEmplacementModel,returned_line.stock_id)
+        lot=self.stock.obtenir(LotModel,balance.lot_id)
+        source_links=list(self.s.scalars(select(MouvementVenteLigneModel).where(
+            MouvementVenteLigneModel.organisation_id==self.org,
+            MouvementVenteLigneModel.ligne_vente_id==returned_line.ligne_id,
+            MouvementVenteLigneModel.stock_id==returned_line.stock_id,
+            MouvementVenteLigneModel.site_id==self.site,
+            MouvementVenteLigneModel.lot_id==lot.id,
+        ).order_by(MouvementVenteLigneModel.cree_le,MouvementVenteLigneModel.id).with_for_update()))
+        prior_lines=[row for row in self.stock.lignes(LigneRetourVenteModel,
+            ligne_id=returned_line.ligne_id,stock_id=returned_line.stock_id) if row.id!=returned_line.id]
+        sources=[]
+        for link in source_links:
+            move=self.s.scalar(select(MouvementStockModel).where(
+                MouvementStockModel.id==link.mouvement_id,
+                MouvementStockModel.organisation_id==self.org,
+                MouvementStockModel.stock_id==returned_line.stock_id,
+                MouvementStockModel.type=='VENTE',MouvementStockModel.delta_physique<0,
+            ).with_for_update())
+            if move is None or abs(int(move.delta_physique))!=int(link.quantite):
+                continue
+            rows=list(self.s.scalars(select(AffectationCoucheMouvementModel).where(
+                AffectationCoucheMouvementModel.organisation_id==self.org,
+                AffectationCoucheMouvementModel.mouvement_id==move.id,
+            ).order_by(AffectationCoucheMouvementModel.position).with_for_update()))
+            active_by_id={}
+            for row in rows:
+                if row.type_evenement=='AFFECTATION':active_by_id[row.id_affectation]=[row.couche_id,int(row.quantite)]
+            for row in rows:
+                if row.type_evenement=='CONTREPASSATION' and row.affectation_origine_id in active_by_id:
+                    active_by_id[row.affectation_origine_id][1]-=int(row.quantite)
+            by_layer={}
+            for layer_id,quantity in active_by_id.values():
+                if quantity>0:by_layer[layer_id]=by_layer.get(layer_id,0)+quantity
+            sources.append({'source_link':link,'movement':move,'quantite':abs(int(move.delta_physique)),
+                            'affectations':[{'couche_id':str(layer),'quantite':quantity}
+                                            for layer,quantity in by_layer.items()]})
+        prior_quantity=sum(int(row.quantite) for row in prior_lines)
+        plan=planifier_provenance_retour_client(
+            quantite_retour=int(returned_line.quantite),quantite_retournee_avant=prior_quantity,
+            sources=[{'quantite':source['quantite'],'affectations':source['affectations']} for source in sources])
+        source=sources[0] if len(sources)==1 else None
+        unit=None
+        if plan['affectations']:
+            from neosys_pharma.infrastructure.acquisition_cost_models import CoucheAcquisitionModel
+            units=set(self.s.scalars(select(CoucheAcquisitionModel.unite_stock).where(
+                CoucheAcquisitionModel.organisation_id==self.org,
+                CoucheAcquisitionModel.id_couche.in_([UUID(row['couche_id']) for row in plan['affectations']]))))
+            if len(units)!=1:
+                plan={'statut':'INDETERMINE','motif':'Unité de stock source non démontrée de façon cohérente.','affectations':[]}
+            else:unit=next(iter(units))
+        if plan['affectations']:
+            try:
+                StockLayerAssignmentService(self.s).affecter(
+                    mouvement_id=movement.id,organisation_id=self.org,site_id=self.site,
+                    acteur_id=self.stock.user,reference_operation=f'P3-RETOUR-CLIENT:{q.id}:{decision.id}',
+                    cle_idempotence=f'P3-RETOUR-CLIENT:{q.id}:{decision.id}',
+                    affectations=[{**row,'methode_provenance':'EXPLICITE'} for row in plan['affectations']],
+                    authorize=lambda _permission,_site:self.access('stock.quarantaine.decider'),
+                )
+            except AffectationCoucheError as exc:
+                # Provenance uncertainty must not cancel a valid sanitary release.
+                # Database integrity errors are not caught and roll back the full transaction.
+                plan={'statut':'INDETERMINE','motif':f'Affectation de couche non enregistrée : {exc}','affectations':[]}
+                unit=None
+        records=plan['affectations'] or [{'couche_id':None,'quantite':int(returned_line.quantite)}]
+        idem=f'P3-RETOUR-CLIENT:{q.id}:{decision.id}'
+        for position,row in enumerate(records):
+            self.s.add(RetourClientCoucheProvenanceModel(
+                organisation_id=self.org,ligne_retour_id=returned_line.id,quarantaine_id=q.id,
+                decision_id=decision.id,source_link_id=source['source_link'].id if source else None,
+                source_mouvement_id=source['movement'].id if source else None,mouvement_id=movement.id,
+                stock_id=balance.id,site_id=balance.site_id,lot_id=lot.id,
+                couche_id=UUID(row['couche_id']) if row.get('couche_id') else None,
+                quantite=int(row['quantite']),unite_stock=unit if row.get('couche_id') else None,
+                statut=plan['statut'],motif=plan['motif'],position=position,
+                cle_idempotence=idem,acteur_id=self.stock.user))
+        self.s.flush()
+        return {'statut':plan['statut'],'motif':plan['motif'],
+                'mouvement_source_id':str(source['movement'].id) if source else None,
+                'mouvement_id':str(movement.id),
+                'affectations':[{'couche_id':row.get('couche_id'),'quantite':int(row['quantite'])} for row in plan['affectations']]}
+
+    def diagnostic_provenance_retour(self,ligne_retour_id):
+        from neosys_pharma.infrastructure.stock_models import RetourClientCoucheProvenanceModel,MouvementVenteLigneModel
+        from neosys_pharma.infrastructure.acquisition_cost_models import AffectationCoucheMouvementModel
+        line=self.stock.obtenir(LigneRetourVenteModel,ligne_retour_id)
+        q=self.s.scalar(select(QuarantaineModel).where(QuarantaineModel.organisation_id==self.org,
+            QuarantaineModel.ligne_retour_id==line.id))
+        events=list(self.s.scalars(select(RetourClientCoucheProvenanceModel).where(
+            RetourClientCoucheProvenanceModel.organisation_id==self.org,
+            RetourClientCoucheProvenanceModel.ligne_retour_id==line.id).order_by(
+                RetourClientCoucheProvenanceModel.position,RetourClientCoucheProvenanceModel.cree_le)))
+        source_links=list(self.s.scalars(select(MouvementVenteLigneModel).where(
+            MouvementVenteLigneModel.organisation_id==self.org,
+            MouvementVenteLigneModel.ligne_vente_id==line.ligne_id,
+            MouvementVenteLigneModel.stock_id==line.stock_id)))
+        status=events[0].statut if events else 'INDETERMINE'
+        sale=self.stock.obtenir(LigneVenteModel,line.ligne_id)
+        source_layers=[]
+        for link in source_links:
+            assignments=list(self.s.scalars(select(AffectationCoucheMouvementModel).where(
+                AffectationCoucheMouvementModel.organisation_id==self.org,
+                AffectationCoucheMouvementModel.mouvement_id==link.mouvement_id).order_by(
+                    AffectationCoucheMouvementModel.position)))
+            active={}
+            for row in assignments:
+                if row.type_evenement=='AFFECTATION':active[row.id_affectation]={'couche_id':str(row.couche_id),'quantite':int(row.quantite)}
+            for row in assignments:
+                if row.type_evenement=='CONTREPASSATION' and row.affectation_origine_id in active:
+                    active[row.affectation_origine_id]['quantite']-=int(row.quantite)
+            source_layers.extend({'mouvement_id':str(link.mouvement_id),**row} for row in active.values() if row['quantite']>0)
+        return {'vente_id':str(sale.vente_id),'ligne_vente_id':str(sale.id),
+            'mouvement_source_ids':list(dict.fromkeys(str(e.source_mouvement_id) for e in events if e.source_mouvement_id)) or [str(x.mouvement_id) for x in source_links],
+            'mouvement_retour_id':str(events[0].mouvement_id) if events else None,
+            'couches_source':source_layers,
+            'couches':[{'couche_id':str(e.couche_id),'quantite':int(e.quantite),'unite_stock':e.unite_stock}
+                       for e in events if e.couche_id],
+            'quantite_reintegree':int(line.quantite) if q and q.etat=='LIBEREE' else 0,
+            'decision_sanitaire':q.etat if q else 'INCONNUE','statut_tracabilite':status,
+            'motif':events[0].motif if events else 'Aucune provenance enregistrée (quarantaine en cours, refus sanitaire ou vente historique non reliée).',
+            'evenements':[{'decision_id':str(e.decision_id),'acteur_id':str(e.acteur_id),
+                           'cree_le':e.cree_le.isoformat(),'statut':e.statut,'motif':e.motif}
+                          for e in events]}
     def budget_reglements(self,enc):
         """Soldes réservés par identité de moyen, y compris allocations groupées."""
         paid={}

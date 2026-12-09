@@ -13,6 +13,8 @@ from neosys_pharma.infrastructure.database import get_db_session
 from neosys_pharma.infrastructure.securite_repository import SqlAlchemySecuriteRepository
 from neosys_pharma.application.controle_acces import ControleAcces
 from neosys_pharma.application.stock_service import StockService,serial,ident
+from neosys_pharma.application.acquisition_cost_service import AcquisitionCostService
+from neosys_pharma.application.stock_layer_assignment_service import StockLayerAssignmentService
 from neosys_pharma.infrastructure.stock_models import *
 from neosys_pharma.infrastructure.organisation_models import EmplacementModel,SiteModel
 from neosys_pharma.infrastructure.catalogue_models import ConditionnementModel,ProduitModel,ReferenceProduitModel
@@ -21,6 +23,8 @@ from neosys_pharma.domain.catalogue import texte
 
 POLICY={
  'etat_lire':('stock.consulter','stock.inventaire.valider'),'etat_exporter':('stock.consulter','stock.inventaire.valider'),
+ 'couts_acquisition':('stock.consulter',),
+ 'affectations_couches':('stock.consulter',),'proposition_couche':('stock.consulter',),
  'stocks':('stock.consulter',),'stock_enregistrer':('stock.gerer',),'lots':('stock.consulter','stock.gerer','stock.reserver'),'lot_creer':('stock.gerer',),'mouvements':('stock.consulter',),'entree':('stock.gerer',),'sortie':('stock.gerer',),
  'reservation_creer':('stock.reserver',),'reservation_lire':('stock.reserver',),'reservation_liberer':('stock.reserver',),'reservation_consommer':('stock.reserver',),
  'transferts':('stock.consulter','stock.transferer','stock.transfert.valider','stock.transfert.recevoir'),'transfert_lire':('stock.consulter','stock.transferer','stock.transfert.valider','stock.transfert.recevoir'),
@@ -218,7 +222,66 @@ def mouvements(request:Request,stock_id:UUID | None=None,page:int=Query(1,ge=1),
     for x in rows:
         b=s.obtenir(StockEmplacementModel,x.stock_id);lot=s.obtenir(LotModel,b.lot_id);pack=s.s.get(ConditionnementModel,lot.conditionnement_id);prod=s.s.get(ProduitModel,pack.produit_id);loc=s.s.get(EmplacementModel,b.emplacement_id);author=s.s.get(UtilisateurModel,x.auteur_id)
         result.append({**serial(x),'produit':prod.nom+' · '+pack.libelle,'lot':lot.numero,'emplacement':loc.nom,'auteur':author.nom})
+    acquisition=AcquisitionCostService(s.s).lire_pour_mouvements(
+        mouvement_ids=[row.id for row in rows], organisation_id=s.org,
+        site_id=request.state.stock_site, emplacement_ids=allowed,
+    )
+    for item in result:
+        item['couches_acquisition']=acquisition.get(item['id'],[])
+    for movement,item in zip(rows,result):
+        if movement.type=='VENTE' and movement.delta_physique<0:
+            provenance=StockLayerAssignmentService(s.s).consulter(
+                mouvement_id=movement.id,organisation_id=s.org,
+                site_id=request.state.stock_site)
+            item['affectations_couches']=provenance['affectations_actives']
+            item['quantite_non_attribuable_couches']=provenance['quantite_non_attribuable']
+            item['statut_tracabilite_couches']=provenance['statut_tracabilite']
     return {'items':result,'total':total}
+
+
+def _mouvement_stock_autorise(request:Request, mouvement_id:UUID, s):
+    allowed=locations(s,'stock.consulter',request.state.stock_site)
+    row=s.s.execute(select(MouvementStockModel,StockEmplacementModel).join(
+        StockEmplacementModel,
+        (StockEmplacementModel.id==MouvementStockModel.stock_id)
+        & (StockEmplacementModel.organisation_id==MouvementStockModel.organisation_id),
+    ).where(MouvementStockModel.id==mouvement_id,
+            MouvementStockModel.organisation_id==s.org,
+            StockEmplacementModel.site_id==request.state.stock_site,
+            StockEmplacementModel.emplacement_id.in_(allowed))).first()
+    if row is None:
+        raise HTTPException(404,'Mouvement P3 introuvable dans le périmètre autorisé.')
+    return row[0]
+
+
+@router.get('/mouvements/{mouvement_id}/affectations-couches',name='affectations_couches')
+def affectations_couches(request:Request,mouvement_id:UUID,s=Depends(service)):
+    mouvement=_mouvement_stock_autorise(request,mouvement_id,s)
+    return execute(lambda:StockLayerAssignmentService(s.s).consulter(
+        mouvement_id=mouvement.id,organisation_id=s.org,site_id=request.state.stock_site))
+
+
+@router.get('/mouvements/{mouvement_id}/proposition-couche',name='proposition_couche')
+def proposition_couche(request:Request,mouvement_id:UUID,s=Depends(service)):
+    mouvement=_mouvement_stock_autorise(request,mouvement_id,s)
+    return execute(lambda:StockLayerAssignmentService(s.s).proposer(
+        mouvement_id=mouvement.id,organisation_id=s.org,site_id=request.state.stock_site))
+
+
+@router.get('/couts-acquisition')
+def couts_acquisition(request:Request,page:int=Query(1,ge=1),page_size:int=Query(25,ge=1,le=100),
+                      mouvement_id:UUID | None=None,emplacement_id:UUID | None=None,
+                      produit_id:UUID | None=None,conditionnement_id:UUID | None=None,
+                      lot_id:UUID | None=None,s=Depends(service)):
+    allowed=locations(s,'stock.consulter',request.state.stock_site)
+    if emplacement_id:
+        execute(lambda:s.emplacement(emplacement_id,'stock.consulter'))
+        allowed=[emplacement_id]
+    return execute(lambda:AcquisitionCostService(s.s).lire_couches_acquisition(
+        organisation_id=s.org,site_id=request.state.stock_site,emplacement_ids=allowed,
+        page=page,page_size=page_size,mouvement_id=mouvement_id,lot_id=lot_id,
+        produit_id=produit_id,conditionnement_id=conditionnement_id,
+    ))
 
 @router.post('/mouvements',status_code=201)
 def entree(data:MouvementInput,s=Depends(service)):

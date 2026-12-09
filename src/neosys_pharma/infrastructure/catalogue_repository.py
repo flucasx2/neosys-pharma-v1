@@ -1,7 +1,7 @@
 from neosys_pharma.domain.catalogue import NatureMedicament, PrincipeActif, ClasseTherapeutique, GroupeSubstitution, ModeDelivrance, CompositionProduit, ClassificationProduit, SubstitutionProduit
 from neosys_pharma.infrastructure.catalogue_models import NatureMedicamentModel, PrincipeActifModel, ClasseTherapeutiqueModel, GroupeSubstitutionModel, ModeDelivranceModel, CompositionProduitModel, ClassificationProduitModel, SubstitutionProduitModel
 from contextlib import contextmanager
-from unicodedata import normalize
+from unicodedata import combining, normalize
 from dataclasses import asdict, fields
 from sqlalchemy import select, func, or_, and_
 from neosys_pharma.domain.catalogue import CategorieProduit, FormePharmaceutique, Laboratoire, Produit, Conditionnement, ReferenceProduit
@@ -12,6 +12,21 @@ MODELES = dict(zip((CategorieProduit, FormePharmaceutique, Laboratoire, Produit,
 
 MODELES.update({NatureMedicament: NatureMedicamentModel,PrincipeActif: PrincipeActifModel,ClasseTherapeutique: ClasseTherapeutiqueModel,GroupeSubstitution: GroupeSubstitutionModel,ModeDelivrance: ModeDelivranceModel,CompositionProduit: CompositionProduitModel,ClassificationProduit: ClassificationProduitModel,SubstitutionProduit: SubstitutionProduitModel})
 
+_ACCENTS = "ÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖÙÚÛÜÝŸÆŒ"
+_BASES =   "AAAAAACEEEEIIIINOOOOOUUUUYYAE"
+
+
+def _fold_search_text(value):
+    """Case and accent fold labels without changing stored text or identifiers."""
+    if value is None:
+        return None
+    decomposed = normalize("NFD", value.upper())
+    return "".join(char for char in decomposed if not combining(char))
+
+
+def _upper_identifier(value):
+    return normalize("NFC", value).upper() if value is not None else None
+
 class SqlAlchemyCatalogueRepository:
     def __init__(self, session):
         self.session = session
@@ -19,7 +34,9 @@ class SqlAlchemyCatalogueRepository:
             # SQLite built-in upper/lower only handle ASCII. This read-only SQL
             # function keeps legacy accented labels searchable without rewriting them.
             session.connection().connection.driver_connection.create_function(
-                "catalogue_upper", 1, lambda value: normalize("NFC", value).upper() if value is not None else None, deterministic=True)
+                "catalogue_upper", 1, _upper_identifier, deterministic=True)
+            session.connection().connection.driver_connection.create_function(
+                "catalogue_fold", 1, _fold_search_text, deterministic=True)
 
     def entity(self, classe, row):
         return classe(**{f.name: getattr(row, f.name) for f in fields(classe)})
@@ -41,27 +58,39 @@ class SqlAlchemyCatalogueRepository:
         rows = self.session.scalars(query.order_by(key, *model.__table__.primary_key.columns)).all()
         return [self.entity(classe, row) for row in rows]
 
-    def rechercher_produits(self, organisation_id, recherche, page, taille):
+    def rechercher_produits(self, organisation_id, recherche, page, taille, produit_ids=None):
         """Bounded summary: SQL search/count/page, no per-product detail loads."""
         p, c, r = ProduitModel, ConditionnementModel, ReferenceProduitModel
+        if produit_ids is not None and not produit_ids:
+            return {'items': [], 'total': 0, 'page': page, 'page_size': taille}
         filtres = [p.organisation_id == organisation_id]
+        if produit_ids is not None:
+            filtres.append(p.id_produit.in_(produit_ids))
+        upper = func.catalogue_upper if self.session.get_bind().dialect.name == "sqlite" else func.upper
         if recherche.strip():
             terme = normalize("NFC", recherche.strip()).upper()
-            upper = func.catalogue_upper if self.session.get_bind().dialect.name == "sqlite" else func.upper
+            folded_term = _fold_search_text(terme)
             reference = select(r.id_reference).join(c, and_(c.id_conditionnement == r.conditionnement_id, c.organisation_id == r.organisation_id)).where(
                 c.produit_id == p.id_produit, c.organisation_id == organisation_id,
                 r.organisation_id == organisation_id, upper(r.valeur).contains(terme, autoescape=True)).exists()
-            filtres.append(or_(upper(p.nom).contains(terme, autoescape=True), reference))
+            name = (func.catalogue_fold(p.nom) if self.session.get_bind().dialect.name == "sqlite"
+                    else func.translate(upper(p.nom), _ACCENTS, _BASES))
+            filtres.append(or_(name.contains(folded_term, autoescape=True), reference))
         total = self.session.scalar(select(func.count()).select_from(p).where(*filtres))
         page_ids = select(p.id_produit).where(*filtres).order_by(p.nom, p.id_produit).limit(taille).offset((page - 1) * taille)
         # Stable display representatives, not new business "principal" flags.
         # Rank only packaging/references of products on this page.
+        pack_match = (select(r.id_reference).where(
+            r.conditionnement_id == c.id_conditionnement,
+            r.organisation_id == organisation_id,
+            upper(r.valeur).contains(normalize("NFC", recherche.strip()).upper(), autoescape=True)
+        ).exists() if recherche.strip() else False)
         packs = select(c.produit_id, c.libelle, c.id_conditionnement,
             func.count().over(partition_by=c.produit_id).label('nombre'),
-            func.row_number().over(partition_by=c.produit_id, order_by=(c.actif.desc(), c.code, c.id_conditionnement)).label('rang')
+            func.row_number().over(partition_by=c.produit_id, order_by=((pack_match.desc() if recherche.strip() else c.actif.desc()), c.actif.desc(), c.code, c.id_conditionnement)).label('rang')
         ).where(c.organisation_id == organisation_id, c.produit_id.in_(page_ids)).subquery()
         refs = select(r.conditionnement_id, r.valeur, r.type_reference,
-            func.row_number().over(partition_by=r.conditionnement_id, order_by=(r.actif.desc(), r.type_reference, r.valeur, r.id_reference)).label('rang')
+            func.row_number().over(partition_by=r.conditionnement_id, order_by=((upper(r.valeur).contains(normalize("NFC", recherche.strip()).upper(), autoescape=True).desc() if recherche.strip() else r.actif.desc()), r.actif.desc(), r.type_reference, r.valeur, r.id_reference)).label('rang')
         ).join(c, and_(c.id_conditionnement == r.conditionnement_id, c.organisation_id == r.organisation_id)).where(r.organisation_id == organisation_id, c.produit_id.in_(page_ids)).subquery()
         query = select(p.id_produit, p.nom, p.actif,
             CategorieProduitModel.nom.label('categorie'), FormePharmaceutiqueModel.nom.label('forme'), LaboratoireModel.nom.label('laboratoire'),

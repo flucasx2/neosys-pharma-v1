@@ -7,6 +7,7 @@ from neosys_pharma.domain.tarification import RegimeTVA, TarifReference, Paramet
 from neosys_pharma.infrastructure.tarification_models import RegimeTVAModel, TarifReferenceModel, ParametrageTarifSiteModel, TarifCategorieSiteModel, TarifProduitSiteModel
 from neosys_pharma.infrastructure.catalogue_repository import MODELES
 from neosys_pharma.infrastructure.organisation_models import SiteModel
+from neosys_pharma.infrastructure.monnaie_models import DeviseModel
 
 TARIFS = {'references': TarifReference, 'sites': ParametrageTarifSite, 'categories': TarifCategorieSite, 'produits': TarifProduitSite, 'tva': RegimeTVA}
 MODELES.update({RegimeTVA: RegimeTVAModel, TarifReference: TarifReferenceModel, ParametrageTarifSite: ParametrageTarifSiteModel, TarifCategorieSite: TarifCategorieSiteModel, TarifProduitSite: TarifProduitSiteModel})
@@ -22,6 +23,10 @@ class TarificationService:
 
     def valider(self, item):
         org = item.organisation_id
+        if hasattr(item, 'devise'):
+            currency = self.repo.session.get(DeviseModel, item.devise)
+            if not currency or not currency.active:
+                raise ValueError('Devise absente ou inactive dans le référentiel monétaire P1.')
         if hasattr(item, 'site_id'):
             site = self.repo.session.scalar(select(SiteModel).where(SiteModel.id_site == item.site_id, SiteModel.organisation_id == org))
             if not site:
@@ -88,6 +93,13 @@ class TarificationService:
         if tax:
             dependencies.append(tax)
         taux = tax.taux if tax else Decimal('0')
+        currency = self.repo.session.get(DeviseModel, rule.devise)
+        if not currency or not currency.active:
+            return {'disponible': False, 'motif': 'La devise du tarif est absente ou inactive dans le référentiel monétaire.', 'origine': origine, 'jour': jour}
+        # Preserve the existing CT00 unit-price contract. P4 carries this
+        # unit value into its immutable sale snapshot and rounds the extended
+        # transaction amount there; the P2 HTTP quote applies settlement
+        # precision for display/quotation separately.
         ht = montant.quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
         tva = (ht * taux / 100).quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
         return {'disponible': True, 'site_id': site, 'conditionnement_id': conditionnement, 'jour': jour,

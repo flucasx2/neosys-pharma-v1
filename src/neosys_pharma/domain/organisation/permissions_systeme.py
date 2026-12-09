@@ -10,6 +10,12 @@ P1_PERMISSIONS = (
     ("affectation.gerer", "Gérer les affectations et leurs périmètres"),
     ("role.consulter", "Consulter les rôles et permissions"),
     ("role.gerer", "Gérer les rôles personnalisés"),
+    ("monnaie.consulter", "Consulter le référentiel et la configuration monétaire"),
+    ("monnaie.configurer", "Configurer le pays et la devise de référence"),
+    ("monnaie.taux.consulter", "Consulter les taux de change et leur provenance"),
+    ("monnaie.taux.saisir", "Enregistrer un taux bancaire réel avec justification"),
+    ("monnaie.convertir", "Créer et consulter les snapshots de conversion"),
+    ("monnaie.taux.actualiser", "Actualiser les taux indicatifs depuis le fournisseur configuré"),
 )
 P3_PERMISSIONS = (
     ("stock.consulter", "Consulter stocks et mouvements"),
@@ -22,6 +28,8 @@ P3_PERMISSIONS = (
     ("stock.inventaire.gerer", "Créer les inventaires et affecter les zones"),
     ("stock.inventaire.compter", "Compter les zones explicitement affectées"),
     ("stock.inventaire.valider", "Consulter les écarts et valider les inventaires"),
+    ("stock.cout.corriger", "Corriger les informations de coût d’acquisition avec justification"),
+    ("stock.cout.couche.affecter", "Affecter explicitement les mouvements aux couches d’acquisition avec traçabilité"),
 )
 P4_PERMISSIONS = (
     ("proforma.consulter", "Consulter les proformas autorisées et leurs documents"),
@@ -65,6 +73,7 @@ P5A_PERMISSIONS = (
 PERMISSIONS = P1_PERMISSIONS + P3_PERMISSIONS + P4_PERMISSIONS + CAISSE_PERMISSIONS + (
     ("catalogue.consulter", "Consulter le catalogue"),
     ("catalogue.gerer", "Gérer le catalogue"),
+    ("catalogue.qualifier", "Valider et requalifier les produits et conditionnements"),
 ) + P5A_PERMISSIONS + P5CONF_PERMISSIONS
 ROLES = (
     ("OBSERVATEUR", "Observateur", ("organisation.consulter", "utilisateur.consulter", "role.consulter")),
@@ -118,6 +127,19 @@ P5C2_PERMISSIONS = (
  ('tiers_payant.document.regrouper','Regrouper les factures émises et leurs récapitulatifs'),
 )
 PERMISSIONS += P5C2_PERMISSIONS
+P6_PERMISSIONS = (
+    ("fournisseur.consulter", "Consulter les fournisseurs et leurs offres d’approvisionnement"),
+    ("fournisseur.gerer", "Gérer les fournisseurs, conditions et offres d’approvisionnement"),
+    ("fournisseur.rapprochement.gerer", "Créer et corriger les associations produit fournisseur"),
+    ("commande_fournisseur.consulter", "Consulter les commandes fournisseurs"),
+    ("commande_fournisseur.preparer", "Préparer et modifier les commandes fournisseurs"),
+    ("commande_fournisseur.mode_approvisionnement.modifier", "Choisir et modifier le mode d’approvisionnement d’une commande fournisseur"),
+    ("commande_fournisseur.valider", "Valider les commandes fournisseurs"),
+    ("commande_fournisseur.transmettre", "Attester la transmission manuelle des commandes fournisseurs"),
+    ("commande_fournisseur.annuler", "Annuler les commandes fournisseurs non réceptionnées"),
+    ("commande_fournisseur.prix_deroger", "Saisir un prix d’achat dérogatoire avec motif"),
+)
+PERMISSIONS += P6_PERMISSIONS
 P9_PERMISSIONS = (
     ("promotion.consulter", "Consulter les promotions autorisées"),
     ("promotion.gerer", "Créer, configurer et prévisualiser les promotions"),
@@ -127,3 +149,60 @@ P9_PERMISSIONS = (
     ("paquetage.assembler", "Assembler des paquetages dans un emplacement autorisé"),
 )
 PERMISSIONS += P9_PERMISSIONS
+P7_PERMISSIONS = (
+    ("reception_fournisseur.consulter", "Consulter les réceptions fournisseurs autorisées"),
+    ("reception_fournisseur.preparer", "Préparer et abandonner les réceptions fournisseurs"),
+    ("reception_fournisseur.confirmer", "Confirmer une réception fournisseur et son entrée en stock"),
+    ("facture_fournisseur.consulter", "Consulter les factures fournisseurs définitives"),
+    ("facture_fournisseur.enregistrer", "Enregistrer une facture fournisseur définitive"),
+    ("facture_fournisseur.corriger", "Créer une nouvelle version corrective de facture"),
+    ("facture_fournisseur.statut.modifier", "Faire évoluer le traitement d'une facture fournisseur"),
+    ("facture_fournisseur.justificatif.gerer", "Gérer les justificatifs de facture fournisseur"),
+    ("retour_fournisseur.consulter", "Consulter les retours fournisseur du site"),
+    ("retour_fournisseur.creer", "Créer un brouillon de retour fournisseur"),
+    ("retour_fournisseur.statut.modifier", "Valider, expédier, décider et clôturer un retour fournisseur"),
+    ("retour_fournisseur.confirmer_physiquement", "Confirmer l'expédition physique d'un retour et sa sortie P3"),
+    ("retour_fournisseur.regulariser", "Tracer une régularisation commerciale fournisseur"),
+)
+PERMISSIONS += P7_PERMISSIONS
+L10_PERMISSIONS = (
+    ("consultation_prix.consulter", "Consulter les consultations de prix autorisées"),
+    ("consultation_prix.gerer", "Créer et modifier les consultations de prix"),
+    ("consultation_prix.transmettre", "Transmettre les demandes de prix"),
+    ("demande_fournisseur.consulter", "Consulter les demandes fournisseurs autorisées"),
+    ("demande_fournisseur.gerer", "Préparer les demandes de prix fournisseur"),
+    ("demande_fournisseur.transmettre", "Attester la transmission d'une demande fournisseur"),
+    ("proforma_fournisseur.consulter", "Consulter les proformas fournisseurs autorisées"),
+    ("proforma_fournisseur.saisir", "Saisir et corriger un brouillon de proforma fournisseur"),
+    ("proforma_fournisseur.deposer", "Déposer une version de proforma fournisseur"),
+    ("proforma_fournisseur.accepter", "Accepter une proposition fournisseur"),
+    ("proforma_fournisseur.refuser", "Refuser une proposition fournisseur"),
+    ("proforma_fournisseur.annuler_decision", "Annuler une décision avant conversion P6"),
+    ("proforma_fournisseur.convertir", "Convertir une décision acceptée en commande P6"),
+    ("proforma_fournisseur.accepter_gratuite_sans_achat", "Accepter une quantité gratuite sans achat payant avec justification"),
+    ("approvisionnement.allocation.liberer", "Libérer un reliquat d'allocation fournisseur avec justification"),
+)
+PERMISSIONS += L10_PERMISSIONS
+P8_PERMISSIONS = (
+    ("dossier_import.consulter", "Consulter les dossiers d'importation autorisés"),
+    ("dossier_import.gerer", "Créer et modifier les dossiers d'importation ouverts"),
+    ("dossier_import.commande.rattacher", "Rattacher une commande IMPORTATION à un dossier"),
+    ("dossier_import.commande.retirer", "Retirer une commande d'un dossier avec motif"),
+    ("dossier_import.statut.modifier", "Modifier le statut d'un dossier d'importation"),
+    ("expedition_import.consulter", "Consulter les expéditions des dossiers d'importation autorisés"),
+    ("expedition_import.gerer", "Créer, modifier et affecter des expéditions en brouillon"),
+    ("expedition_import.statut.modifier", "Faire évoluer le statut logistique des expéditions autorisées"),
+    ("paiement_import.consulter", "Consulter les règlements déclarés des dossiers d'importation"),
+    ("paiement_import.enregistrer", "Enregistrer un paiement fournisseur d'importation"),
+    ("paiement_import.affecter", "Affecter et rapprocher un paiement d'importation"),
+    ("paiement_import.annuler", "Annuler un paiement ou une affectation avec motif"),
+    ("paiement_import.convertir", "Consulter et lier une conversion P1 à un paiement d'importation"),
+    ("frais_import.consulter", "Consulter les frais des dossiers d'importation"),
+    ("frais_import.enregistrer", "Enregistrer un frais d'importation estimé ou engagé"),
+    ("frais_import.statut.modifier", "Faire évoluer le statut d'un frais d'importation"),
+    ("frais_import.corriger", "Corriger un frais d'importation avec justification"),
+    ("frais_import.justificatif.gerer", "Déposer et consulter les justificatifs des frais d'importation"),
+    ("frais_import.conversion.consulter", "Lier un snapshot P1 historique à un frais justifié"),
+    ("frais_import.cout.qualifier", "Qualifier le caractère incorporable des frais d'importation avec justification"),
+)
+PERMISSIONS += P8_PERMISSIONS

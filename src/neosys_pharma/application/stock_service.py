@@ -63,24 +63,241 @@ class StockService:
         if not numero and expiry:raise ValueError('Un lot daté nécessite un numéro explicite.')
         return serial(self.ajouter(LotModel,conditionnement_id=pack.id_conditionnement,numero=numero,cle='LOT:'+numero if numero else 'SANS_LOT',peremption=expiry,auteur_id=self.user))
 
+    def lot_reception(self, data):
+        """Return the matching tenant/pack lot or create it for a P7 receipt.
+
+        Kept in P3 so P7 never queries or writes the stock lot table directly.
+        A repeated lot number with different expiry is a business conflict.
+        """
+        pack_id = ident(data['conditionnement_id'])
+        numero = data.get('numero') or None
+        expiry = data.get('peremption')
+        key = 'LOT:' + numero if numero else 'SANS_LOT'
+        existing = self.s.scalar(select(LotModel).where(
+            LotModel.organisation_id == self.org,
+            LotModel.conditionnement_id == pack_id,
+            LotModel.cle == key,
+        ).with_for_update())
+        if existing is not None:
+            if existing.peremption != expiry:
+                raise ValueError('Le numéro de lot existe avec une autre date de péremption.')
+            return serial(existing)
+        return self.creer_lot({**data, 'conditionnement_id': str(pack_id)})
+
     def balance(self,lot,location):
         row=self.s.scalar(select(StockEmplacementModel).filter_by(organisation_id=self.org,lot_id=lot.id,emplacement_id=location.id_emplacement))
         return row or self.ajouter(StockEmplacementModel,lot_id=lot.id,site_id=location.site_id,emplacement_id=location.id_emplacement,physique=0,reserve=0)
 
-    def mouvement(self,balance,physical,reserved,kind,origin,reason=None):
+    def mouvement(self,balance,physical,reserved,kind,origin,reason=None,mode_approvisionnement=None):
         verifier_stock(balance.physique+physical,balance.reserve+reserved)
         balance.physique+=physical;balance.reserve+=reserved
-        move=self.ajouter(MouvementStockModel,stock_id=balance.id,sequence=self.repo.sequence(self.org)+1,type=kind,delta_physique=physical,delta_reserve=reserved,physique_apres=balance.physique,reserve_apres=balance.reserve,origine=origin,operation_id=self.op,auteur_id=self.user,justification=reason)
+        if mode_approvisionnement not in (None, "LOCAL", "IMPORTATION"):
+            raise ValueError("Le mode d’approvisionnement du mouvement doit être LOCAL ou IMPORTATION.")
+        if mode_approvisionnement is not None and not str(origin).startswith("P7:"):
+            raise PermissionError("Le mode d’approvisionnement ne peut être propagé que depuis une réception fournisseur P7.")
+        move=self.ajouter(MouvementStockModel,stock_id=balance.id,sequence=self.repo.sequence(self.org)+1,type=kind,delta_physique=physical,delta_reserve=reserved,physique_apres=balance.physique,reserve_apres=balance.reserve,origine=origin,operation_id=self.op,auteur_id=self.user,justification=reason,mode_approvisionnement=mode_approvisionnement)
+        if kind == 'VENTE' and physical < 0:
+            self._tracer_sortie_vente(move, balance)
         return move
 
-    def entree(self,data):
-        loc=self.emplacement(data['emplacement_id'],'stock.gerer');lot=self.obtenir(LotModel,data['lot_id']);self.conditionnement(lot.conditionnement_id)
+    def _transfer_source_event(self, demand, transfer, movement, line):
+        """Persist evidence for the existing physical transfer-out movement."""
+        from neosys_pharma.application.stock_layer_assignment_service import (
+            AffectationCoucheError, StockLayerAssignmentService,
+        )
+        from neosys_pharma.infrastructure.acquisition_cost_models import AffectationCoucheMouvementModel, CoucheAcquisitionModel
+
+        assignments = StockLayerAssignmentService(self.s)
+        proposal = assignments.proposer(mouvement_id=movement.id, organisation_id=self.org,
+                                        site_id=demand.source_site_id)['proposition']
+        if proposal.get('statut') == 'UNIVOQUE' and proposal.get('couche_id'):
+            try:
+                assignments.affecter(
+                    mouvement_id=movement.id, organisation_id=self.org, site_id=demand.source_site_id,
+                    acteur_id=self.user, reference_operation=f"P3-TRANSFERT:{transfer.id}:{line.id}:SOURCE",
+                    cle_idempotence=f"P3-TRANSFERT-SOURCE:{movement.id}",
+                    affectations=[{'couche_id': proposal['couche_id'],
+                                   'quantite': abs(int(movement.delta_physique)),
+                                   'methode_provenance': 'UNIVOQUE'}],
+                    authorize=lambda _permission, site: self.access('stock.transferer', site, demand.source_id),
+                )
+            except AffectationCoucheError:
+                pass
+        layer_rows = list(self.s.scalars(select(AffectationCoucheMouvementModel).where(
+            AffectationCoucheMouvementModel.organisation_id == self.org,
+            AffectationCoucheMouvementModel.mouvement_id == movement.id,
+            AffectationCoucheMouvementModel.type_evenement == 'AFFECTATION',
+        )))
+        reversed_by_id = {}
+        for row in self.s.scalars(select(AffectationCoucheMouvementModel).where(
+                AffectationCoucheMouvementModel.organisation_id == self.org,
+                AffectationCoucheMouvementModel.mouvement_id == movement.id,
+                AffectationCoucheMouvementModel.type_evenement == 'CONTREPASSATION')):
+            reversed_by_id[row.affectation_origine_id] = reversed_by_id.get(row.affectation_origine_id, 0) + int(row.quantite)
+        totals = {}
+        for row in layer_rows:
+            active = int(row.quantite) - reversed_by_id.get(row.id_affectation, 0)
+            if active > 0:
+                totals[row.couche_id] = totals.get(row.couche_id, 0) + active
+        moved = abs(int(movement.delta_physique))
+        traced = sum(totals.values())
+        status = 'TRACE' if traced == moved else 'PARTIEL' if traced else 'INDETERMINE'
+        balance = self.s.get(StockEmplacementModel, movement.stock_id)
+        lot = self.obtenir(LotModel, balance.lot_id)
+        pack = self.s.get(ConditionnementModel, lot.conditionnement_id)
+        product = self.s.get(ProduitModel, pack.produit_id)
+        unit = next(iter(self.s.scalars(select(CoucheAcquisitionModel.unite_stock).where(
+            CoucheAcquisitionModel.organisation_id == self.org,
+            CoucheAcquisitionModel.id_couche.in_(list(totals) or [uuid4()]),
+        ))), None) if totals else None
+        self.ajouter(MouvementTransfertProvenanceModel,
+            transfert_id=transfer.id, ligne_transfert_id=line.id, type_evenement='SOURCE',
+            mouvement_source_id=movement.id, mouvement_destination_id=None, source_event_id=None,
+            site_source_id=demand.source_site_id, site_destination_id=demand.destination_site_id,
+            lot_id=lot.id, produit_id=product.id_produit, quantite=moved, unite_stock=unit,
+            couche_id=None, statut_provenance=status,
+            cle_idempotence=f"P3-TRANSFERT-SOURCE-EVENT:{movement.id}", acteur_id=self.user)
+
+    def _transfer_destination_events(self, demand, transfer, line, movement, permission):
+        """Link a destination movement only to its exact transfer source evidence."""
+        from neosys_pharma.domain.transfer_layer_provenance import plan_destination_provenance
+        from neosys_pharma.infrastructure.acquisition_cost_models import AffectationCoucheMouvementModel
+
+        quantity = abs(int(movement.delta_physique))
+        candidates = list(self.s.scalars(select(MouvementTransfertProvenanceModel).where(
+            MouvementTransfertProvenanceModel.organisation_id == self.org,
+            MouvementTransfertProvenanceModel.transfert_id == transfer.id,
+            MouvementTransfertProvenanceModel.ligne_transfert_id == line.id,
+            MouvementTransfertProvenanceModel.type_evenement == 'SOURCE',
+        ).order_by(MouvementTransfertProvenanceModel.cree_le, MouvementTransfertProvenanceModel.id)))
+        eligible = []
+        for source in candidates:
+            prior = list(self.s.scalars(select(MouvementTransfertProvenanceModel).where(
+                MouvementTransfertProvenanceModel.organisation_id == self.org,
+                MouvementTransfertProvenanceModel.type_evenement == 'DESTINATION',
+                MouvementTransfertProvenanceModel.source_event_id == source.id,
+            )))
+            received = sum(int(row.quantite) for row in prior)
+            if received + quantity <= int(source.quantite):
+                eligible.append((source, prior, received))
+        source = eligible[0][0] if len(eligible) == 1 else None
+        prior = eligible[0][1] if len(eligible) == 1 else []
+        received = eligible[0][2] if len(eligible) == 1 else 0
+        active = []
+        previous_layers = []
+        if source is not None:
+            rows = list(self.s.scalars(select(AffectationCoucheMouvementModel).where(
+                AffectationCoucheMouvementModel.organisation_id == self.org,
+                AffectationCoucheMouvementModel.mouvement_id == source.mouvement_source_id,
+            )))
+            by_id = {row.id_affectation: row for row in rows if row.type_evenement == 'AFFECTATION'}
+            reversed_by_id = {}
+            for row in rows:
+                if row.type_evenement == 'CONTREPASSATION':
+                    reversed_by_id[row.affectation_origine_id] = reversed_by_id.get(row.affectation_origine_id, 0) + int(row.quantite)
+            layer_totals = {}
+            for row_id, row in by_id.items():
+                q = int(row.quantite) - reversed_by_id.get(row_id, 0)
+                if q > 0:
+                    layer_totals[row.couche_id] = layer_totals.get(row.couche_id, 0) + q
+            active = [{'couche_id': str(key), 'quantite': q} for key, q in layer_totals.items()]
+            previous_layers = [{'couche_id': str(row.couche_id), 'quantite': int(row.quantite)}
+                               for row in prior if row.couche_id is not None]
+        plan = (plan_destination_provenance(
+            source_quantity=int(source.quantite), source_layers=active,
+            previously_received=received,
+            previously_traced=sum(int(row.quantite) for row in prior if row.couche_id is not None),
+            received_quantity=quantity, previous_layer_receipts=previous_layers,
+        ) if source is not None else {
+            'allocations': [], 'quantite_non_attribuable': quantity,
+            'statut_provenance': 'INDETERMINE' if source is None else 'PARTIEL'})
+        balance = self.s.get(StockEmplacementModel, movement.stock_id)
+        records = []
+        for ix, allocation in enumerate(plan['allocations']):
+            records.append({'couche_id': ident(allocation['couche_id']), 'quantite': allocation['quantite'], 'status': 'TRACE', 'key': f"{movement.id}:L:{allocation['couche_id']}"})
+        if plan['quantite_non_attribuable']:
+            records.append({'couche_id': None, 'quantite': plan['quantite_non_attribuable'],
+                            'status': plan['statut_provenance'], 'key': f"{movement.id}:U"})
+        if not records:
+            records = [{'couche_id': None, 'quantite': quantity,
+                        'status': plan['statut_provenance'], 'key': f"{movement.id}:U"}]
+        for record in records:
+            self.ajouter(MouvementTransfertProvenanceModel,
+                transfert_id=transfer.id, ligne_transfert_id=line.id, type_evenement='DESTINATION',
+                source_event_id=source.id if source else None,
+                mouvement_source_id=source.mouvement_source_id if source else None,
+                mouvement_destination_id=movement.id,
+                site_source_id=demand.source_site_id, site_destination_id=demand.destination_site_id,
+                lot_id=line.lot_id,
+                produit_id=self.s.get(ProduitModel, self.s.get(ConditionnementModel,
+                    self.obtenir(LotModel,line.lot_id).conditionnement_id).produit_id).id_produit,
+                quantite=record['quantite'], unite_stock=source.unite_stock if source else None,
+                couche_id=record['couche_id'], statut_provenance=record['status'],
+                cle_idempotence=f"P3-TRANSFERT-DEST:{record['key']}", acteur_id=self.user)
+        traced_records=[row for row in records if row['couche_id'] is not None]
+        if traced_records:
+            from neosys_pharma.application.stock_layer_assignment_service import StockLayerAssignmentService
+            self.s.flush()
+            StockLayerAssignmentService(self.s).affecter(
+                mouvement_id=movement.id, organisation_id=self.org,
+                site_id=demand.destination_site_id, acteur_id=self.user,
+                reference_operation=f"P3-TRANSFERT:{transfer.id}:{line.id}:DEST:{movement.id}",
+                cle_idempotence=f"P3-TRANSFERT-DEST-ASSIGN:{movement.id}",
+                affectations=[{'couche_id': str(row['couche_id']), 'quantite': row['quantite'],
+                               'methode_provenance': 'EXPLICITE'} for row in traced_records],
+                provenance_transfert_demontree=True,
+                authorize=lambda _permission, site: self.access(permission, site, demand.destination_id),
+            )
+        return plan
+
+    def _tracer_sortie_vente(self, move, balance):
+        """Attribute only a demonstrably unique sale-layer source.
+
+        Ambiguity is diagnostic and does not cancel a physically valid sale.
+        Database integrity failures during an attempted insert are deliberately
+        not caught, so the surrounding sale transaction rolls back atomically.
+        """
+        from neosys_pharma.application.stock_layer_assignment_service import (
+            AffectationCoucheError, StockLayerAssignmentService,
+        )
+
+        assignments = StockLayerAssignmentService(self.s)
+        proposal = assignments.proposer(
+            mouvement_id=move.id, organisation_id=self.org, site_id=balance.site_id,
+        )['proposition']
+        if proposal.get('statut') != 'UNIVOQUE' or not proposal.get('couche_id'):
+            return
+        try:
+            assignments.affecter(
+                mouvement_id=move.id,
+                organisation_id=self.org,
+                site_id=balance.site_id,
+                acteur_id=self.user,
+                reference_operation=f"P4-VENTE:{move.operation_id}:{move.id}",
+                cle_idempotence=f"P4-VENTE:{move.id}",
+                affectations=[{
+                    'couche_id': proposal['couche_id'],
+                    'quantite': abs(int(move.delta_physique)),
+                    'methode_provenance': 'UNIVOQUE',
+                }],
+                # The caller is already authorized to consume this reservation;
+                # this internal trace does not grant arbitrary allocation rights.
+                authorize=lambda _permission, site: self.access(
+                    'caisse.encaisser', site, balance.emplacement_id),
+            )
+        except AffectationCoucheError:
+            # An attribution that cannot be proven remains absent in the
+            # append-only ledger and will appear as PARTIEL/INDETERMINE.
+            return
+
+    def entree(self,data,permission='stock.gerer'):
+        loc=self.emplacement(data['emplacement_id'],permission);lot=self.obtenir(LotModel,data['lot_id']);self.conditionnement(lot.conditionnement_id)
         kind=data.get('type','ENTREE');q=quantite(data['quantite'],signee=kind in ('AJUSTEMENT','CORRECTION'))
         if q<0:
             # Les corrections négatives sont sélectionnées explicitement ; elles ne contournent pas FEFO.
             result=self.sortie({**data,'conditionnement_id':lot.conditionnement_id,'quantite':-q,'lot_id':lot.id},kind)
             return result
-        return serial(self.mouvement(self.balance(lot,loc),q,0,kind,data['origine'],data.get('justification')))
+        return serial(self.mouvement(self.balance(lot,loc),q,0,kind,data['origine'],data.get('justification'),data.get('mode_approvisionnement')))
 
     def disponibles(self,pack,loc):
         rows=self.s.execute(select(StockEmplacementModel,LotModel).join(LotModel,StockEmplacementModel.lot_id==LotModel.id).where(StockEmplacementModel.organisation_id==self.org,StockEmplacementModel.emplacement_id==loc.id_emplacement,LotModel.conditionnement_id==pack)).all()
@@ -123,7 +340,7 @@ class StockService:
         for line in self.lignes(AllocationReservationModel,reservation_id=row.id):self.emplacement(self.obtenir(StockEmplacementModel,line.stock_id).emplacement_id,permission)
         return row
 
-    def terminer_reservation(self,key,consume=False,kind='CONSOMMATION',permission='stock.reserver',interne=False):
+    def terminer_reservation(self,key,consume=False,kind='CONSOMMATION',permission='stock.reserver',interne=False,retourner_mouvements=False):
         row=self.reservation_scope(key,permission)
         if not interne and self.s.scalar(select(TransfertStockModel.id).where(TransfertStockModel.reservation_id==row.id)):raise ConflitStock('Réservation pilotée par un transfert ; utiliser son workflow.')
         if not interne:
@@ -133,11 +350,51 @@ class StockService:
                 if self.s.scalar(select(ReservationVenteModel.id).where(ReservationVenteModel.reservation_id==row.id,ReservationVenteModel.organisation_id==self.org)):
                     raise ConflitStock('Réservation pilotée par une vente ; utiliser son workflow.')
         if row.statut!='ACTIVE':raise ConflitStock('Réservation déjà terminée.')
+        physical_moves=[]
         for line in self.lignes(AllocationReservationModel,reservation_id=row.id):
             b=self.obtenir(StockEmplacementModel,line.stock_id);lot=self.obtenir(LotModel,b.lot_id);pack,rules=self.conditionnement(lot.conditionnement_id)
             if consume and rules['gestion_peremption'] and (lot.peremption is None or perime(lot.peremption,self.jour)):raise ConflitStock('Lot réservé devenu périmé : libérer et réallouer.')
-            self.mouvement(b,-line.quantite if consume else 0,-line.quantite,kind if consume else 'LIBERATION',row.origine)
-        row.statut='CONSOMMEE' if consume else 'LIBEREE';self.s.flush();return self.reservation_detail(row)
+            movement=self.mouvement(b,-line.quantite if consume else 0,-line.quantite,kind if consume else 'LIBERATION',row.origine)
+            if consume and movement.delta_physique:
+                physical_moves.append(movement)
+                if kind == 'VENTE':
+                    self._lier_mouvement_vente(row, line, b, movement)
+        row.statut='CONSOMMEE' if consume else 'LIBEREE';self.s.flush()
+        detail=self.reservation_detail(row)
+        if consume and retourner_mouvements:
+            detail['mouvements_physiques']=[serial(m) for m in physical_moves]
+        return detail
+
+    def _lier_mouvement_vente(self, reservation, allocation, balance, movement):
+        """Persist the sale-line identity for this already-created P3 movement.
+
+        The link is written in the same transaction as the physical sale. Old
+        movements are deliberately not reconstructed from their text origin.
+        """
+        from neosys_pharma.infrastructure.vente_models import ReservationVenteModel
+        from neosys_pharma.infrastructure.stock_models import MouvementVenteLigneModel, LotModel
+
+        links = self.lignes(ReservationVenteModel, reservation_id=reservation.id)
+        if not links:
+            return
+        if len(links) != 1 or movement.type != 'VENTE' or movement.delta_physique >= 0:
+            raise ConflitStock('Le mouvement de vente ne peut pas être relié de façon univoque à sa ligne.')
+        lot = self.obtenir(LotModel, balance.lot_id)
+        values = dict(organisation_id=self.org, ligne_vente_id=links[0].ligne_id,
+                      reservation_id=reservation.id, mouvement_id=movement.id,
+                      stock_id=balance.id, site_id=balance.site_id, lot_id=lot.id,
+                      quantite=abs(int(movement.delta_physique)),
+                      cle_idempotence=f'P3-VENTE-LIGNE:{movement.id}', acteur_id=self.user)
+        existing = self.s.scalar(select(MouvementVenteLigneModel).where(
+            MouvementVenteLigneModel.organisation_id == self.org,
+            MouvementVenteLigneModel.mouvement_id == movement.id))
+        if existing:
+            if any(getattr(existing, key) != value for key, value in values.items()
+                   if key not in {'organisation_id'}):
+                raise ConflitStock('Le lien historique mouvement/ligne de vente est incohérent.')
+            return
+        self.ajouter(MouvementVenteLigneModel, **{k: v for k, v in values.items() if k != 'organisation_id'})
+        self.s.flush()
 
     def sortie(self,data,kind='SORTIE'):
         loc=self.emplacement(data['emplacement_id'],'stock.gerer')
@@ -172,7 +429,15 @@ class StockService:
         d=self.demande_scope(key,'stock.transferer')
         if d.statut!='VALIDEE':raise ConflitStock('Valider la demande avant expédition.')
         t=self.s.scalar(select(TransfertStockModel).where(TransfertStockModel.demande_id==d.id))
-        self.terminer_reservation(t.reservation_id,True,kind,'stock.transferer',True)
+        result=self.terminer_reservation(t.reservation_id,True,kind,'stock.transferer',True,True)
+        lines_by_lot={line.lot_id:line for line in self.lignes(LigneTransfertStockModel,transfert_id=t.id)}
+        for payload in result.get('mouvements_physiques',[]):
+            movement=self.obtenir(MouvementStockModel,payload['id'])
+            balance=self.obtenir(StockEmplacementModel,movement.stock_id)
+            transfer_line=lines_by_lot.get(balance.lot_id)
+            if transfer_line is None:
+                raise ConflitStock('Ligne de transfert introuvable pour le mouvement physique expédié.')
+            self._transfer_source_event(d,t,movement,transfer_line)
         t.expedie_par=self.user;t.expedie_le=now();d.statut='EXPEDIEE';self.s.flush();return self.transfert_detail(d)
 
     def recevoir(self,key,data,permission="stock.transfert.recevoir",kind="RECEPTION"):
@@ -187,7 +452,9 @@ class StockService:
             if line.transfert_id!=t.id:raise PermissionError('Ligne d’un autre transfert.')
             q=quantite(entry['quantite'])
             if line.recue+q>line.quantite:raise ConflitStock('Réception supérieure à la quantité expédiée.')
-            lot=self.obtenir(LotModel,line.lot_id);self.mouvement(self.balance(lot,dest),q,0,kind,'Transfert '+str(d.id),data.get('justification'));line.recue+=q
+            lot=self.obtenir(LotModel,line.lot_id);movement=self.mouvement(self.balance(lot,dest),q,0,kind,'Transfert '+str(d.id),data.get('justification'))
+            self._transfer_destination_events(d,t,line,movement,permission)
+            line.recue+=q
         ecarts=[{'ligne_id':str(l.id),'manquant':l.quantite-l.recue} for l in self.lignes(LigneTransfertStockModel,transfert_id=t.id) if l.quantite!=l.recue]
         if data.get('cloturer') and ecarts and not data.get('justification'):raise ValueError('Clôture avec écart : justification obligatoire.')
         self.ajouter(ReceptionTransfertModel,transfert_id=t.id,lignes=jsonable_encoder(data['lignes']),ecarts=ecarts,justification=data.get('justification'),auteur_id=self.user)
@@ -209,7 +476,22 @@ class StockService:
         if not t:
             for x in d.lignes:
                 p,_=self.conditionnement(x['conditionnement_id'],False);prod=self.s.get(ProduitModel,p.produit_id);lines.append({**x,'produit':prod.nom+' · '+p.libelle})
-        return {**serial(d),'transfert':serial(t) if t else None,'lignes':lines,'receptions':[serial(x) for x in self.lignes(ReceptionTransfertModel,transfert_id=t.id)] if t else []}
+        provenance=list(self.s.scalars(select(MouvementTransfertProvenanceModel).where(
+            MouvementTransfertProvenanceModel.organisation_id==self.org,
+            MouvementTransfertProvenanceModel.transfert_id==t.id,
+        ).order_by(MouvementTransfertProvenanceModel.cree_le,MouvementTransfertProvenanceModel.id))) if t else []
+        for line in lines:
+            received=int(line.get('recue') or 0)
+            events=[row for row in provenance if row.type_evenement=='DESTINATION'
+                    and str(row.ligne_transfert_id)==str(line.get('id'))]
+            traced=sum(int(row.quantite) for row in events if row.couche_id is not None)
+            line['quantite_provenance_tracee']=traced
+            line['quantite_non_attribuable']=max(0,received-traced)
+            line['statut_provenance']=('NON_RECU' if received==0 else 'TRACE' if traced==received
+                                       else 'PARTIEL' if traced else 'INDETERMINE')
+        return {**serial(d),'transfert':serial(t) if t else None,'lignes':lines,
+                'receptions':[serial(x) for x in self.lignes(ReceptionTransfertModel,transfert_id=t.id)] if t else [],
+                'provenance_mouvements':[serial(x) for x in provenance]}
 
     def creer_inventaire(self,data,site):
         if data['type']=='COMPLET':

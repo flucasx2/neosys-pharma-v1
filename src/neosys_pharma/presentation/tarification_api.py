@@ -9,6 +9,7 @@ from neosys_pharma.presentation.catalogue_api import router, Input, executer, se
 from neosys_pharma.presentation.authentification_api import utilisateur_courant, jour_courant
 from neosys_pharma.application.controle_acces import ControleAcces
 from neosys_pharma.infrastructure.database import get_db_session
+from neosys_pharma.infrastructure.monnaie_models import DeviseModel
 from neosys_pharma.infrastructure.securite_repository import SqlAlchemySecuriteRepository
 from neosys_pharma.application.tarification_service import TarificationService, TARIFS
 
@@ -112,4 +113,14 @@ def cloturer_tarif(organisation_id: UUID, type_tarif: str, identifiant: UUID, da
 def prix(organisation_id: UUID, identifiant: UUID, request: Request, jour: date | None = None, site_id: UUID | None = None, s=Depends(service), user=Depends(utilisateur_courant), session=Depends(get_db_session)):
     site_id = site_id or UUID(request.headers['X-Site-ID'])
     verifier_site(request, organisation_id, site_id, user, session)
-    return executer(lambda: serialiser(TarificationService(s).resoudre(organisation_id,site_id,identifiant,jour or jour_courant())))
+    def quote():
+        result = TarificationService(s).resoudre(organisation_id,site_id,identifiant,jour or jour_courant())
+        if result.get('disponible'):
+            currency = session.get(DeviseModel, result['devise'])
+            from neosys_pharma.domain.tarification import quantifier_montant_monnaie
+            result = dict(result)
+            result['unites_mineures'] = currency.unites_mineures
+            for field in ('montant_ht', 'montant_tva', 'montant_ttc'):
+                result[field] = quantifier_montant_monnaie(result[field], currency.unites_mineures)
+        return serialiser(result)
+    return executer(quote)

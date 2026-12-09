@@ -7,6 +7,8 @@ from neosys_pharma.infrastructure.stock_models import StockEmplacementModel as B
 from neosys_pharma.infrastructure.catalogue_models import ProduitModel as P, ConditionnementModel as C, ReferenceProduitModel as R, CategorieProduitModel as K
 from neosys_pharma.infrastructure.organisation_models import OrganisationModel, SiteModel, EmplacementModel as E
 from neosys_pharma.infrastructure.securite_models import UtilisateurModel as U
+from neosys_pharma.application.acquisition_cost_service import AcquisitionCostService
+from neosys_pharma.domain.acquisition_cost_report import couches_export_text
 
 MAX_LIGNES=20_000
 TITRES={'stocks':'État des stocks','valorisation':'Valorisation des stocks','mouvements':'Journal des mouvements','peremptions':'Lots proches de la péremption ou périmés','inventaire':'Procès-verbal d’inventaire','ecarts':'Écarts d’inventaire','comptabilite':'Mouvements et écarts — préparation comptable'}
@@ -64,6 +66,19 @@ class EtatsService:
                 query=query.join(K,K.id_categorie==P.categorie_id).where(B.physique>0,or_(and_(L.peremption.is_(None),func.coalesce(P.gestion_peremption,K.gestion_peremption).is_(True)),L.peremption<=reference+timedelta(days=horizon)))
         data=s.s.execute(query.limit(MAX_LIGNES+1)).all()
         if len(data)>MAX_LIGNES:raise ValueError('Plus de 20 000 lignes : préciser les filtres. Aucun export partiel n’est généré.')
+        acquisition_reader=AcquisitionCostService(s.s)
+        acquisition_by_movement={}
+        acquisition_by_stock={}
+        if movement and genre in ('mouvements','comptabilite'):
+            acquisition_by_movement=acquisition_reader.lire_pour_mouvements(
+                mouvement_ids=[values[5].id for values in data],organisation_id=s.org,
+                site_id=self.site,emplacement_ids=allowed,
+            )
+        elif genre in ('stocks','valorisation','ecarts'):
+            acquisition_by_stock=acquisition_reader.lire_pour_stocks(
+                stock_ids=[values[0].id for values in data],organisation_id=s.org,
+                site_id=self.site,emplacement_ids=allowed,
+            )
         rows=[]
         for values in data:
             b,l,c,p,e=values[:5]
@@ -77,13 +92,28 @@ class EtatsService:
                 quantity=delta;row.update(id=str(line.id),zone=zone,theorique=line.theorique,compte=line.compte,ecart=delta,theorique_au_comptage=line.compte-delta if delta is not None else None,motif=motif,justification=line.justification,comptage_sequence=line.comptage_sequence)
             elif genre=='peremptions':
                 row['etat_peremption']='DATE ABSENTE' if not l.peremption else 'PÉRIMÉ' if l.peremption<reference else 'PROCHE';row['jours_restants']=(l.peremption-reference).days if l.peremption else None
-            row.update(valoriser(self.couts,s.org,b.id,quantity,at));rows.append(row)
+            row.update(valoriser(self.couts,s.org,b.id,quantity,at))
+            if movement and genre in ('mouvements','comptabilite'):
+                layers=acquisition_by_movement.get(str(values[5].id),[])
+            elif genre in ('stocks','valorisation','ecarts'):
+                layers=acquisition_by_stock.get(str(b.id),[])
+            else:
+                layers=[]
+            row['details_couches_acquisition']=layers
+            row['couches_acquisition']=couches_export_text(layers)
+            if genre=='valorisation' and layers and row.get('montant') is None:
+                row['valorisation']='NON VALORISABLE'
+                row['motif_valorisation']='Couches sources consultables; le coût du stock courant n’est pas calculé, car aucune méthode d’affectation des sorties aux couches n’est définie.'
+            rows.append(row)
         columns=BASE.copy()
-        if movement:columns=[('date','Date UTC'),('type','Type')]+columns+[('delta_physique','Physique Δ'),('delta_reserve','Réservé Δ'),('physique_apres','Physique après'),('reserve_apres','Réservé après'),('origine','Origine'),('auteur','Auteur'),('justification','Justification')]
+        if movement:columns=[('date','Date UTC'),('type','Type')]+columns+[('delta_physique','Physique Δ'),('delta_reserve','Réservé Δ'),('physique_apres','Physique après'),('reserve_apres','Réservé après'),('origine','Origine'),('auteur','Auteur'),('justification','Justification'),('couches_acquisition','Couches d’acquisition')]
         elif inventaire:columns=[('zone','Zone')]+columns+[('theorique','Photographie'),('theorique_au_comptage','Théorique au comptage'),('compte','Compté'),('ecart','Écart'),('motif','Motif'),('justification','Justification')]
-        else:columns += [('physique','Physique'),('reserve','Réservé'),('vendable','Vendable')]
+        else:
+            columns += [('physique','Physique'),('reserve','Réservé'),('vendable','Vendable')]
+            if genre=='stocks':columns += [('couches_acquisition','Couches d’acquisition')]
         if genre=='peremptions':columns += [('etat_peremption','État'),('jours_restants','Jours restants')]
         if genre in ('valorisation','ecarts','comptabilite'):columns += FINANCE
+        if genre in ('valorisation','ecarts'):columns += [('couches_acquisition','Couches d’acquisition')]
         if genre=='comptabilite':columns += [('statut_comptable','Statut comptable'),('operation_id','Référence opération'),('sequence','Séquence')]
         org=s.s.get(OrganisationModel,s.org);site=s.s.get(SiteModel,self.site)
         responsable=None
@@ -93,7 +123,7 @@ class EtatsService:
         numeric=['delta_physique','delta_reserve'] if movement else ['theorique','compte','ecart'] if inventaire else ['physique','reserve','vendable']
         summary['totaux_quantites']={k:sum(r[k] for r in rows if r.get(k) is not None) for k in numeric}
         summary['lignes_non_comptees']=sum(r.get('compte') is None for r in rows) if inventaire else 0
-        notes=['Quantités exprimées en unités de conditionnement, sans conversion. Les totaux de conditionnements différents ne sont pas des unités homogènes.','Coûts d’acquisition historiques indisponibles : aucun prix fournisseur conseillé ou prix de vente utilisé. Aucune écriture comptable générée.']
+        notes=['Quantités exprimées en unités de conditionnement, sans conversion. Les totaux de conditionnements différents ne sont pas des unités homogènes.','Les couches d’acquisition P7 et leurs corrections sont consultables par entrée. Aucun prix de vente ni taux de conversion n’est utilisé; aucun total de stock n’est calculé sans méthode de consommation des couches. Aucune écriture comptable n’est générée.']
         if genre in ('stocks','valorisation','peremptions'):notes.append('Soldes actuels extraits à la génération ; aucune reconstitution historique à une date passée.')
         if inventaire:notes.append('Écart = compté − (photographie + mouvements jusqu’au comptage). Les mouvements postérieurs au comptage restent conservés.')
         return dict(responsable_validation=responsable,reference=str(uuid4()),titre=TITRES[genre],genre=genre,organisation_id=str(s.org),organisation=org.nom_commercial,site_id=str(self.site),site=site.code+' — '+site.nom,genere_le=datetime.now(timezone.utc).isoformat(),filtres={k:str(v) for k,v in dict(emplacement_id=emplacement_id,produit_id=produit_id,conditionnement_id=conditionnement_id,lot_id=lot_id,q=q,debut=debut if movement else None,fin=fin if movement else None,reference=reference if genre=='peremptions' else None,horizon=horizon if genre=='peremptions' else None).items() if v not in (None,'')},inventaire=dict(id=str(inv.id),nom=inv.nom,type=inv.type,statut=inv.statut,date=inv.date.isoformat(),snapshot_sequence=inv.snapshot_sequence,valide_par=str(inv.valide_par) if inv.valide_par else None,valide_le=inv.valide_le.isoformat() if inv.valide_le else None) if inv else None,columns=[dict(key=k,label=v) for k,v in columns+TECH],items=rows,total=len(rows),synthese=summary,notes=notes)

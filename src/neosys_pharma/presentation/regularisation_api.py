@@ -100,7 +100,10 @@ def finance_liste(request:Request,genre:Literal['clotures','transferts','retours
     else:q=q.where(cls.session_id.in_(sessions))
     def item(row):
         result=serial(row)
-        if genre=='retours':result['document_disponible']=bool(s.stock.lignes(DocumentRetourModel,retour_id=row.id))
+        if genre=='retours':
+            result['document_disponible']=bool(s.stock.lignes(DocumentRetourModel,retour_id=row.id))
+            result['tracabilite_lignes']=[s.diagnostic_provenance_retour(line.id)
+                for line in s.stock.lignes(LigneRetourVenteModel,retour_id=row.id)]
         if genre=='remboursements':result['annulations']=[serial(x) for x in s.stock.lignes(AnnulationRemboursementModel,remboursement_id=row.id)]
         return result
     return page(s.cash,q.order_by(cls.date.desc(),cls.id),page_,page_size,item)
@@ -145,7 +148,7 @@ def finance_quarantaine(page_:int=Query(1,alias='page',ge=1),page_size:int=Query
     ids=locations(s.cash,'stock.quarantaine.consulter');q=select(QuarantaineModel).join(StockEmplacementModel,StockEmplacementModel.id==QuarantaineModel.stock_id).where(QuarantaineModel.organisation_id==s.org,StockEmplacementModel.site_id==s.site,StockEmplacementModel.emplacement_id.in_(ids)).order_by(QuarantaineModel.id)
     def item(row):
         line=s.stock.obtenir(LigneRetourVenteModel,row.ligne_retour_id);b=s.stock.obtenir(StockEmplacementModel,row.stock_id);lot=s.stock.obtenir(LotModel,b.lot_id)
-        return serial(row)|{'designation':line.instantane['designation'],'conditionnement':line.instantane['conditionnement'],'emplacement_id':str(b.emplacement_id),'lot':lot.numero,'peremption':str(lot.peremption) if lot.peremption else None,'presence_physique':row.quantite if row.etat!='LIBEREE' else 0,'vendable':0}
+        return serial(row)|{'designation':line.instantane['designation'],'conditionnement':line.instantane['conditionnement'],'emplacement_id':str(b.emplacement_id),'lot':lot.numero,'peremption':str(lot.peremption) if lot.peremption else None,'presence_physique':row.quantite if row.etat!='LIBEREE' else 0,'vendable':0,'provenance':s.diagnostic_provenance_retour(line.id)}
     return page(s.cash,q,page_,page_size,item)
 @router.post('/stock/quarantaine/{key}/decision')
 def finance_controle(key:UUID,d:Controle,s=Depends(service)):

@@ -12,7 +12,8 @@ from neosys_pharma.application.import_catalogue_service import ImportCatalogueSe
 from neosys_pharma.infrastructure.import_catalogue_models import ConseilTarifSourceModel
 
 class PreviewInput(Input):
-    contenu: str = Field(min_length=1, max_length=12_000_000)
+    # XLSX is base64 encoded in JSON, so a 12 MiB source can exceed 16 MiB encoded.
+    contenu: str = Field(min_length=1, max_length=16_800_000)
     nom_fichier: str = Field(min_length=1,max_length=250)
     source: str = Field(min_length=1,max_length=200)
     mapping: dict[str,str] = Field(default_factory=dict)
@@ -20,9 +21,10 @@ class PreviewInput(Input):
 class LotInput(Input):
     offset: int = Field(default=0,ge=0)
     taille: int = Field(default=100,ge=1,le=200)
-    mode: Literal['catalogue','conseils']
+    mode: Literal['catalogue','conseils','COMPLEMENT','INITIALISATION_FOURNISSEUR']
     categorie_id: UUID | None = None
     conditionnement_libelle: str | None = Field(default=None,max_length=200)
+    fournisseur_id: UUID | None = None
     devise: str = Field(min_length=3,max_length=3)
     enrichir_designation: bool = False
 

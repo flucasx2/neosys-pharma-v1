@@ -23,7 +23,16 @@ async function catalogueRequest(path,method="GET",body){
   const result=await response.json();
   if(!response.ok){
     const labels={nom:"Désignation / libellé",code:"Code",categorie_id:"Catégorie",libelle:"Libellé",description:"Description",debut:"Date de début",fin:"Date de fin",montant_ht:"Montant HT",coefficient:"Coefficient",valeur:"Valeur",conditionnement_id:"Conditionnement",devise:"Devise",taux:"Taux TVA"};
-    const detail=Array.isArray(result.detail)?result.detail.map(error=>{const field=error.loc.at(-1),label=labels[field]||"Champ";return label+" : "+({missing:"valeur obligatoire",string_too_short:"valeur obligatoire",string_too_long:"texte trop long",uuid_parsing:"sélection valide requise",date_from_datetime_parsing:"date valide requise",decimal_parsing:"nombre décimal requis"}[error.type]||"valeur invalide");}).join(" ; "):result.detail;
+    let detail=result.detail;
+    if(response.status===422&&detail&&typeof detail==="object"&&Array.isArray(detail.criteres)){
+      const blockers=detail.criteres.filter(item=>item.statut!=="OK").map(item=>`${item.libelle||item.code} : ${item.motif||"à compléter"}`);
+      detail=`Qualification refusée : ${blockers.join(" ; ")||"les critères requis ne sont pas satisfaits."}`;
+    }else if(response.status===409&&typeof detail==="string"&&/version périmée/i.test(detail)){
+      detail="La validation n’a pas été enregistrée : les données ont changé depuis leur examen. Rechargez le produit ou le conditionnement, puis vérifiez à nouveau les critères.";
+    }else if(response.status===409&&typeof detail==="string"&&/conflit concurrent/i.test(detail)){
+      detail="Une modification simultanée a empêché l’enregistrement. Aucun changement de qualification n’a été confirmé; rechargez l’objet et réessayez.";
+    }
+    if(Array.isArray(detail))detail=detail.map(error=>{const field=error.loc.at(-1),label=labels[field]||"Champ";return label+" : "+({missing:"valeur obligatoire",string_too_short:"valeur obligatoire",string_too_long:"texte trop long",uuid_parsing:"sélection valide requise",date_from_datetime_parsing:"date valide requise",decimal_parsing:"nombre décimal requis"}[error.type]||"valeur invalide");}).join(" ; ");
     throw new Error(typeof detail==="string"?detail:"Vérifiez les champs du catalogue.");
   }
   return result;
@@ -55,7 +64,7 @@ function catalogueProductSelection(){
   const row=catalogueState.detail,form=$("catalogue-product-form");
   $("catalogue-editor-panel").hidden=false;$("catalogue-list-panel").hidden=true;
   $("catalogue-editor-title").textContent=row?(catalogueState.mode==="edit"?"Modifier le produit":"Détail du produit"):"Créer un produit";
-  form.reset();form.elements.nom.value=row?.nom||"";form.elements.description.value=row?.description||"";form.elements.actif.checked=row?.actif??true;
+  form.reset();form.elements.nom.value=row?.nom||"";form.elements.description.value=row?.description||"";form.elements.caracteristiques_techniques.value=row?.caracteristiques_techniques||"";form.elements.actif.checked=row?.actif??true;
   catalogueOptions("catalogue-category",catalogueState.categories,"id_categorie",row?.categorie_id,"Choisir une catégorie");
   catalogueOptions("catalogue-forme",catalogueState.formes,"id_forme",row?.forme_id);
   catalogueOptions("catalogue-laboratoire",catalogueState.laboratoires,"id_laboratoire",row?.laboratoire_id);
@@ -102,7 +111,7 @@ async function catalogueLoad(selected=catalogueState.selected,reloadMetadata=tru
   const version=++catalogueState.version,site=authState.site;
   $("catalogue-list-panel").setAttribute("aria-busy","true");$("catalogue-previous").disabled=true;$("catalogue-next").disabled=true;
   try{
-    const params=new URLSearchParams({q:$("catalogue-search").value,page:catalogueState.page,page_size:catalogueState.pageSize});
+    const params=new URLSearchParams({q:$("catalogue-search").value,page:catalogueState.page,page_size:catalogueState.pageSize});if($("catalogue-qualification-filter").value)params.set("etat_qualification",$("catalogue-qualification-filter").value);
     const calls=[catalogueRequest("/produits?"+params)];
     if(reloadMetadata)calls.push(...["categories","formes","laboratoires","natures","modes","principes","classes","groupes"].map(p=>catalogueRequest("/"+p)));
     const [result,categories,formes,laboratoires,natures,modes,principes,classes,groupes]=await Promise.all(calls);
@@ -126,12 +135,12 @@ function catalogueRender(){
   $("catalogue-products").replaceChildren();
   for(const row of catalogueState.products){
     const tr=document.createElement("tr");tr.dataset.productId=row.id_produit;
-    for(const text of [row.reference||"—",row.nom,row.categorie,row.forme||"—",row.laboratoire||"—",row.conditionnement||"—",row.actif?"Actif":"Inactif"]){
+    for(const text of [row.reference||"—",row.nom,row.categorie,row.forme||"—",row.laboratoire||"—",row.conditionnement||"—",row.actif?"Actif":"Inactif",({A_QUALIFIER:"À qualifier",PRET_A_VALIDER:"Prêt à valider",QUALIFIE:"Qualifié",A_REQUALIFIER:"À requalifier"}[row.etat_qualification]||"À qualifier")]){
       const td=document.createElement("td");td.textContent=text;tr.append(td);
     }
     if(row.type_reference){const type=document.createElement("small");type.textContent=row.type_reference;tr.children[0].append(type);}
     if(row.nombre_conditionnements>1){const badge=document.createElement("small");badge.className="catalogue-badge";badge.textContent=`${row.nombre_conditionnements} conditionnements`;tr.children[5].append(badge);}
-    tr.children[6].className=row.actif?"catalogue-status":"catalogue-status inactive";
+    tr.children[6].className=row.actif?"catalogue-status":"catalogue-status inactive";tr.children[7].className="catalogue-status "+(row.etat_qualification==="QUALIFIE"?"":"inactive");
     const actions=document.createElement("td");
     for(const [label,mode] of [["Consulter","view"],["Modifier","edit"]]){
       if(mode==="edit"&&!authHas("catalogue.gerer"))continue;
@@ -157,7 +166,7 @@ function catalogueSubmit(id,action){
   });
 }
 catalogueSubmit("catalogue-product-form",async d=>{
-  const id=catalogueState.selected,body={nom:d.nom,categorie_id:d.categorie_id,forme_id:d.forme_id||null,laboratoire_id:d.laboratoire_id||null,description:d.description||null,actif:Boolean(d.actif)};
+  const id=catalogueState.selected,body={nom:d.nom,categorie_id:d.categorie_id,forme_id:d.forme_id||null,laboratoire_id:d.laboratoire_id||null,nature_id:d.nature_id||null,mode_delivrance_id:d.mode_delivrance_id||null,regime_tva_code:d.regime_tva_code||null,gestion_lot:d.gestion_lot===""?null:d.gestion_lot==="true",gestion_peremption:d.gestion_peremption===""?null:d.gestion_peremption==="true",fefo:d.fefo===""?null:d.fefo==="true",promotion_autorisee:d.promotion_autorisee===""?null:d.promotion_autorisee==="true",description:d.description||null,caracteristiques_techniques:d.caracteristiques_techniques||null,actif:Boolean(d.actif)};
   if(!id)throw new Error("Utilisez Nouveau produit.");
   const result=await catalogueRequest(`/produits${id?"/"+id:""}`,id?"PUT":"POST",body);return result.id_produit;
 });
@@ -174,6 +183,7 @@ $("catalogue-create").addEventListener("click",catalogueNewProduct);
 $("catalogue-edit").addEventListener("click",()=>catalogueOpen(catalogueState.selected,"edit"));
 $("catalogue-back").addEventListener("click",()=>{$("catalogue-message").textContent="";catalogueState.detailVersion++;Object.assign(catalogueState,{selected:"",detail:null,mode:"list",packaging:""});$("catalogue-editor-panel").hidden=true;$("catalogue-list-panel").hidden=false;catalogueGate();$("catalogue-search").focus();});
 $("catalogue-search").addEventListener("input",()=>{clearTimeout(catalogueSearchTimer);catalogueState.version++;catalogueState.page=1;catalogueSearchTimer=setTimeout(()=>catalogueLoad("",false),250);});
+$("catalogue-qualification-filter").addEventListener("change",()=>{catalogueState.version++;catalogueState.page=1;catalogueLoad("",false);});
 for(const [id,delta] of [["catalogue-previous",-1],["catalogue-next",1]])$(id).addEventListener("click",()=>{catalogueState.page+=delta;catalogueLoad("",false);});
 $("catalogue-page-size").addEventListener("change",()=>{catalogueState.pageSize=Number($("catalogue-page-size").value);catalogueState.page=1;catalogueLoad("",false);});
 $("catalogue-data-type").addEventListener("change",()=>{$("catalogue-data-selected").value="";catalogueDataSelection();});

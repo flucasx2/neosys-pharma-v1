@@ -1,6 +1,6 @@
 """Les FK composées protègent aussi les écritures SQL inter-organisations."""
 from uuid import UUID
-from sqlalchemy import Boolean, CheckConstraint, false, ForeignKey, ForeignKeyConstraint, String, UniqueConstraint, Uuid
+from sqlalchemy import Boolean, CheckConstraint, false, ForeignKey, ForeignKeyConstraint, String, UniqueConstraint, Uuid, Integer, JSON
 from sqlalchemy.orm import Mapped, mapped_column
 from neosys_pharma.infrastructure.database import Base
 
@@ -48,6 +48,8 @@ class LaboratoireModel(Base):
 class ProduitModel(Base):
     __tablename__ = "catalogue_produits"
     __table_args__ = (
+        CheckConstraint("etat_qualification IN ('A_QUALIFIER','PRET_A_VALIDER','QUALIFIE','A_REQUALIFIER')", name="ck_catalogue_produits_etat_qualification"),
+        CheckConstraint("version_qualification > 0", name="ck_catalogue_produits_version_qualification"),
         ForeignKeyConstraint(["nature_id", "organisation_id"], ["catalogue_natures.id_nature", "catalogue_natures.organisation_id"], name="fk_produit_nature_org"),
         ForeignKeyConstraint(["mode_delivrance_id", "organisation_id"], ["catalogue_modes.id_mode", "catalogue_modes.organisation_id"], name="fk_produit_mode_org"),
         UniqueConstraint("id_produit", "organisation_id", name="uq_produit_parent"),
@@ -70,12 +72,19 @@ class ProduitModel(Base):
     promotion_autorisee: Mapped[bool | None] = mapped_column()
     est_paquetage: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
     description: Mapped[str | None] = mapped_column(String(2000))
+    caracteristiques_techniques: Mapped[str | None] = mapped_column(String(2000))
+    decisions_qualification: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+    etat_qualification: Mapped[str] = mapped_column(String(24), nullable=False, default="A_QUALIFIER", server_default="A_QUALIFIER")
+    version_qualification: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    empreinte_qualification: Mapped[str | None] = mapped_column(String(64))
     actif: Mapped[bool] = mapped_column(default=True)
 
 
 class ConditionnementModel(Base):
     __tablename__ = "catalogue_conditionnements"
     __table_args__ = (
+        CheckConstraint("etat_qualification IN ('A_QUALIFIER','PRET_A_VALIDER','QUALIFIE','A_REQUALIFIER')", name="ck_catalogue_conditionnements_etat_qualification"),
+        CheckConstraint("version_qualification > 0", name="ck_catalogue_conditionnements_version_qualification"),
         UniqueConstraint("id_conditionnement", "produit_id", "organisation_id", name="uq_conditionnement_produit_parent"),
         UniqueConstraint("id_conditionnement", "organisation_id", name="uq_conditionnement_parent"),
         UniqueConstraint("produit_id", "code", name="uq_conditionnement_code"),
@@ -86,6 +95,9 @@ class ConditionnementModel(Base):
     produit_id: Mapped[UUID] = mapped_column(Uuid, index=True)
     code: Mapped[str] = mapped_column(String(80))
     libelle: Mapped[str] = mapped_column(String(200))
+    etat_qualification: Mapped[str] = mapped_column(String(24), nullable=False, default="A_QUALIFIER", server_default="A_QUALIFIER")
+    version_qualification: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    empreinte_qualification: Mapped[str | None] = mapped_column(String(64))
     actif: Mapped[bool] = mapped_column(default=True)
 
 

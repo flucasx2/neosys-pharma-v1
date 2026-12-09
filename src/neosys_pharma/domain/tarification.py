@@ -1,7 +1,7 @@
 """Prix HT décimaux datés ; aucune vente ni prix conseillé implicite."""
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from uuid import UUID, uuid4
 from neosys_pharma.domain.catalogue import texte
 
@@ -11,6 +11,13 @@ def decimal_valide(value, *, maximum=Decimal('999999999999.9999')):
     if not value.is_finite() or value < 0 or value > maximum or value != value.quantize(Decimal('.0001')):
         raise ValueError('Valeur décimale positive, au plus quatre décimales, requise.')
     return value
+
+
+def quantifier_montant_monnaie(value: Decimal, unites_mineures: int) -> Decimal:
+    """Apply the currency settlement precision without changing stored inputs."""
+    if not isinstance(unites_mineures, int) or isinstance(unites_mineures, bool) or not 0 <= unites_mineures <= 6:
+        raise ValueError('Précision monétaire invalide.')
+    return Decimal(value).quantize(Decimal(1).scaleb(-unites_mineures), rounding=ROUND_HALF_UP)
 
 
 def periode(debut, fin):
