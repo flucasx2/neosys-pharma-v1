@@ -1,0 +1,252 @@
+name: NeoSys V3 — Qualification native
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_branch:
+        description: Branche V3 publiée à qualifier (hors main)
+        required: true
+        type: string
+      expected_sha:
+        description: SHA complet attendu au sommet de cette branche
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Groupe propre à cette qualification : ne partage pas le groupe NeoSys CI.
+concurrency:
+  group: neosys-v3-native-qualification
+  cancel-in-progress: false
+
+jobs:
+  native:
+    name: ORM, Alembic et FastAPI hors base
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      DATABASE_URL: 'sqlite+pysqlite:///:memory:'
+      PYTHONPATH: src
+      PYTHONDONTWRITEBYTECODE: '1'
+      NEOSYS_FX_PROVIDER_ENABLED: 'false'
+      NEOSYS_FX_SCHEDULER_ENABLED: 'false'
+    steps:
+      - name: Checkout de la branche demandée sans persister le jeton
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_branch }}
+          persist-credentials: false
+
+      - name: Vérifier la branche et le SHA attendus
+        shell: bash
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$TARGET_BRANCH" != "main" && "$TARGET_BRANCH" != "refs/heads/main" && "$TARGET_BRANCH" != refs/* ]] || { echo "La qualification V3 exige le nom d'une branche dédiée, différent de main."; exit 1; }
+          git check-ref-format --branch "$TARGET_BRANCH" >/dev/null
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Le SHA attendu doit contenir 40 caractères hexadécimaux minuscules."; exit 1; }
+          checked_out_branch="$(git branch --show-current)"
+          [[ "$checked_out_branch" == "$TARGET_BRANCH" ]] || { echo "Le checkout n'est pas la branche demandée."; exit 1; }
+          actual_sha="$(git rev-parse HEAD)"
+          [[ "$actual_sha" == "$EXPECTED_SHA" ]] || { echo "Le HEAD récupéré ne correspond pas au SHA attendu."; exit 1; }
+          echo "Branche et SHA validés : $TARGET_BRANCH / $actual_sha"
+
+      - name: Refuser les secrets et données sensibles suivis
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import subprocess
+          import sys
+          from pathlib import PurePosixPath
+
+          raw = subprocess.check_output(["git", "ls-files", "-z"])
+          paths = [PurePosixPath(p.decode("utf-8", errors="strict")) for p in raw.split(b"\0") if p]
+          blocked = []
+          forbidden_suffixes = {".pem", ".p12", ".pfx", ".key", ".secret", ".token", ".dump", ".backup", ".bak", ".sqlite", ".sqlite3", ".sql", ".gz", ".zip", ".7z"}
+          for path in paths:
+              parts = set(path.parts)
+              name = path.name.lower()
+              is_env = name == ".env" or (name.startswith(".env.") and not name.endswith(".example"))
+              if ({".secrets", ".aws", ".ssh"} & parts) or is_env or name.startswith("credentials.") or path.suffix.lower() in forbidden_suffixes:
+                  blocked.append(path)
+          if blocked:
+              print(f"Refus de qualification : {len(blocked)} chemin(s) sensible(s) sont suivis par Git.")
+              sys.exit(1)
+          print("Aucun chemin sensible interdit détecté parmi les fichiers suivis.")
+          PY
+
+      - name: Installer le verrou runtime officiel CPython 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Installer les dépendances épinglées avec hashes
+        run: >-
+          python -m pip install --disable-pip-version-check --no-input
+          --require-hashes --only-binary=:all: -r requirements/runtime.lock
+
+      - name: Vérifier la plateforme et les dépendances
+        run: |
+          python - <<'PY'
+          import platform
+          import sys
+          from importlib.metadata import version
+
+          assert sys.version_info[:2] == (3, 14), sys.version
+          assert platform.machine().lower() in {"x86_64", "amd64"}, platform.machine()
+          for package in ("alembic", "fastapi", "sqlalchemy", "pydantic-settings"):
+              print(f"{package}=={version(package)}")
+          print(f"Python {platform.python_version()} / {platform.machine()}")
+          PY
+          python -m pip check
+
+      - name: Importer les modèles enregistrés par Alembic
+        run: |
+          python - <<'PY'
+          import ast
+          import importlib
+          from pathlib import Path
+
+          tree = ast.parse(Path("migrations/env.py").read_text(encoding="utf-8"))
+          modules = {"neosys_pharma.infrastructure.database"}
+          for node in ast.walk(tree):
+              if not isinstance(node, ast.ImportFrom) or not node.module:
+                  continue
+              if node.module == "neosys_pharma.infrastructure":
+                  modules.update(
+                      f"neosys_pharma.infrastructure.{alias.name}"
+                      for alias in node.names
+                      if alias.name.endswith("_models")
+                  )
+              elif node.module.startswith("neosys_pharma.infrastructure.") and node.module.rsplit(".", 1)[-1].endswith("_models"):
+                  modules.add(node.module)
+          required = {
+              "stock_models",
+              "acquisition_cost_models",
+              "fournisseurs_models",
+              "reapprovisionnement_models",
+              "commandes_fournisseur_models",
+              "reception_models",
+              "reception_draft_models",
+              "import_catalogue_models",
+              "import_dossier_models",
+              "import_expedition_models",
+              "import_paiement_models",
+              "import_frais_models",
+              "approvisionnement_models",
+              "facture_fournisseur_models",
+              "import_rapprochement_facture_models",
+              "retours_fournisseur_models",
+          }
+          discovered = {module.rsplit(".", 1)[-1] for module in modules}
+          missing = sorted(required - discovered)
+          assert not missing, f"Modules ORM P3/P6/P7/P8 non importés par migrations/env.py : {missing}"
+          for module in sorted(modules):
+              importlib.import_module(module)
+          print(f"Modules ORM importés depuis migrations/env.py : {len(modules)} ; modules requis présents.")
+          PY
+
+      - name: Configurer les mappers et contrôler les métadonnées
+        run: |
+          python - <<'PY'
+          from sqlalchemy.orm import configure_mappers
+          from neosys_pharma.infrastructure.database import Base
+
+          configure_mappers()
+          tables = Base.metadata.tables
+          required = {
+              "p3_couches_acquisition",
+              "p3_affectations_couche_mouvement",
+              "p7_factures_fournisseur",
+              "p7_retours_fournisseur",
+              "p8_dossiers_import",
+              "p8_expeditions_import",
+              "p8_paiements_import",
+              "p8_frais_import",
+          }
+          missing = sorted(required - set(tables))
+          assert not missing, f"Tables ORM P3/P7/P8 absentes : {missing}"
+          unresolved = []
+          for table in tables.values():
+              for foreign_key in table.foreign_keys:
+                  try:
+                      _ = foreign_key.column
+                  except Exception as exc:
+                      unresolved.append(f"{table.name}.{foreign_key.name}: {type(exc).__name__}")
+          assert not unresolved, "Clés étrangères non résolues : " + "; ".join(unresolved)
+          print(f"Mappers configurés ; {len(tables)} tables dans Base.metadata ; clés étrangères résolues.")
+          PY
+
+      - name: Exécuter le graphe Alembic natif sans connexion
+        run: |
+          python -m alembic heads
+          python -m alembic history
+          python -m alembic branches
+          python - <<'PY'
+          from pathlib import Path
+          from alembic.config import Config
+          from alembic.script import ScriptDirectory
+
+          expected_head = "p7_20261216_01"
+          files = list(Path("migrations/versions").glob("*.py"))
+          script = ScriptDirectory.from_config(Config("alembic.ini"))
+          heads = script.get_heads()
+          revisions = list(script.walk_revisions(base="base", head="heads"))
+          assert len(files) == 67, f"67 fichiers de migration attendus, trouvé {len(files)}"
+          assert len(revisions) == 67, f"67 révisions atteignables attendues, trouvé {len(revisions)}"
+          assert heads == [expected_head], f"Tête Alembic inattendue : {heads}"
+          print(f"Graphe Alembic : {len(revisions)} révisions, tête unique {heads[0]}.")
+          PY
+
+      - name: Importer FastAPI et générer OpenAPI sans démarrer de serveur
+        run: |
+          python - <<'PY'
+          import re
+          from neosys_pharma.presentation.app import app
+
+          schema = app.openapi()
+          paths = schema.get("paths", {})
+          required_get = {
+              "/api/stock/organisations/{organisation_id}/couts-acquisition",
+              "/api/importations/organisations/{organisation_id}/dossiers/{dossier_id}/frais/cout-revient",
+          }
+          missing = sorted(path for path in required_get if "get" not in paths.get(path, {}))
+          assert not missing, f"Routes GET de consultation P3/P8 absentes : {missing}"
+          operation_ids = [operation.get("operationId") for item in paths.values() for operation in item.values() if isinstance(operation, dict) and operation.get("operationId")]
+          duplicates = sorted({item for item in operation_ids if operation_ids.count(item) > 1})
+          assert not duplicates, f"operationId OpenAPI dupliqués : {duplicates}"
+
+          p8_terms = re.compile(r"p8|importation|import|frais", re.IGNORECASE)
+          cost_terms = re.compile(r"cout|coût|cost|acquisition|couche|valorisation|frais", re.IGNORECASE)
+          p3_terms = re.compile(r"p3|stock|couche|acquisition", re.IGNORECASE)
+          plan_cost_terms = re.compile(
+              r"cout-revient|cost-plan|plan[-_ ]?(?:cout|cost|p3|stock|couche|acquisition)|"
+              r"(?:cout|cost|p3|stock|couche|acquisition)[-_ ]?plan|correction[-_ ]?p3",
+              re.IGNORECASE,
+          )
+          apply_terms = re.compile(r"appliqu|apply|execute|commit|valoris.*definit|finalis|confirm|valider", re.IGNORECASE)
+          prohibited = []
+          for route in app.routes:
+              methods = getattr(route, "methods", set()) or set()
+              endpoint = getattr(route, "endpoint", None)
+              descriptor = " ".join((
+                  str(getattr(route, "path", "")),
+                  str(getattr(route, "name", "")),
+                  " ".join(getattr(route, "tags", []) or []),
+                  str(getattr(endpoint, "__module__", "")),
+                  str(getattr(endpoint, "__name__", "")),
+              ))
+              targets_cost_plan = bool(plan_cost_terms.search(descriptor)) or (
+                  bool(cost_terms.search(descriptor)) and bool(p3_terms.search(descriptor))
+              )
+              if methods - {"GET", "HEAD", "OPTIONS"} and p8_terms.search(descriptor) and targets_cost_plan and apply_terms.search(descriptor):
+                  prohibited.append(descriptor)
+          assert not prohibited, "Endpoint de mutation d'un plan P8→P3 détecté : " + "; ".join(prohibited)
+          print(f"OpenAPI généré : {len(paths)} chemins ; GET P3/P8 présents ; aucun endpoint d'application définitive d'un plan P8→P3.")
+          PY
