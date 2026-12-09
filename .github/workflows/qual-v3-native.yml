@@ -155,6 +155,51 @@ jobs:
       - name: Configurer les mappers et contrôler les métadonnées
         run: |
           python - <<'PY'
+          import ast
+          import importlib
+          from pathlib import Path
+
+          tree = ast.parse(Path("migrations/env.py").read_text(encoding="utf-8"))
+          modules = {"neosys_pharma.infrastructure.database"}
+          for node in ast.walk(tree):
+              if not isinstance(node, ast.ImportFrom) or not node.module:
+                  continue
+              if node.module == "neosys_pharma.infrastructure":
+                  modules.update(
+                      f"neosys_pharma.infrastructure.{alias.name}"
+                      for alias in node.names
+                      if alias.name.endswith("_models")
+                  )
+              elif node.module.startswith("neosys_pharma.infrastructure.") and node.module.rsplit(".", 1)[-1].endswith("_models"):
+                  modules.add(node.module)
+
+          required_modules = {
+              "stock_models",
+              "acquisition_cost_models",
+              "fournisseurs_models",
+              "reapprovisionnement_models",
+              "commandes_fournisseur_models",
+              "reception_models",
+              "reception_draft_models",
+              "import_catalogue_models",
+              "import_dossier_models",
+              "import_expedition_models",
+              "import_paiement_models",
+              "import_frais_models",
+              "approvisionnement_models",
+              "facture_fournisseur_models",
+              "import_rapprochement_facture_models",
+              "retours_fournisseur_models",
+          }
+          discovered = {module.rsplit(".", 1)[-1] for module in modules}
+          missing_modules = sorted(required_modules - discovered)
+          assert not missing_modules, f"Modules ORM P3/P6/P7/P8 non importés par migrations/env.py : {missing_modules}"
+
+          database_module = "neosys_pharma.infrastructure.database"
+          importlib.import_module(database_module)
+          for module in sorted(modules - {database_module}):
+              importlib.import_module(module)
+
           from sqlalchemy.orm import configure_mappers
           from neosys_pharma.infrastructure.database import Base
 
